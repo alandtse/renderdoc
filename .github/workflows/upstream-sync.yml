@@ -113,4 +113,5 @@ jobs:
           git push origin dev
           \`\`\`"
         env:
-          GH_TOKEN: ${{ secrets.UPSTREAM_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
+          # The job's own token has issues:write; the sync PAT may be scoped to code only.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
