@@ -311,6 +311,12 @@ Exposes full shader source filenames natively to RenderDoc's UI components, allo
 - Modifies `ResourceUsage` enums and UI formatters (`QRDUtils`) to gracefully handle explicit shader stages (e.g. `VS_Shader`, `PS_Shader`).
 - `CaptureContext` caches shader filenames asynchronously via ReplayController debug info parsing upon capture load.
 
+### SteamVR Capture Crash Fix (D3D11)
+
+RenderDoc refuses (`E_NOINTERFACE`) a `QueryInterface` for `ID3D10Texture2D` on a wrapped D3D11 object. Upstream returns the real, unwrapped pointer with `S_OK`, which lets SteamVR's compositor client reach the real device context and pass it a wrapped eye texture, crashing on `IVRCompositor::Submit`.
+
+**Changes:** `RefCountDXGIObject::WrapQueryInterface` in `dxgi_wrapped.cpp`.
+
 ## Policy Differences from Upstream
 
 - LLM-assisted development is permitted (see [CONTRIBUTING.md](docs/CONTRIBUTING.md))
