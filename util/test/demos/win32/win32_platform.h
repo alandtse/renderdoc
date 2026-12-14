@@ -35,6 +35,7 @@ std::string Wide2UTF8(const std::wstring &s);
 std::wstring UTF82Wide(const std::string &s);
 
 std::string GetExecutableName();
+uint32_t GetPID();
 
 #define DEBUG_BREAK()       \
   do                        \
@@ -42,6 +43,8 @@ std::string GetExecutableName();
     if(IsDebuggerPresent()) \
       __debugbreak();       \
   } while(0)
+
+#define UNCONDITIONAL_DEBUG_BREAK() __debugbreak()
 
 #define popen _popen
 #define pclose _pclose
@@ -51,5 +54,7 @@ std::string GetExecutableName();
 #define MakeDir(dir) CreateDirectoryA(dir, NULL)
 
 #define WEXITSTATUS(code) code
+
+#define SetEnv(name, value) SetEnvironmentVariableA(name, value)
 
 #define EXECUTABLE_SUFFIX ".exe"

@@ -1647,6 +1647,10 @@ static const VkExtensionProperties supportedExtensions[] = {
         VK_KHR_DESCRIPTOR_UPDATE_TEMPLATE_SPEC_VERSION,
     },
     {
+        VK_KHR_DEVICE_ADDRESS_COMMANDS_EXTENSION_NAME,
+        VK_KHR_DEVICE_ADDRESS_COMMANDS_SPEC_VERSION,
+    },
+    {
         VK_KHR_DEVICE_GROUP_EXTENSION_NAME,
         VK_KHR_DEVICE_GROUP_SPEC_VERSION,
     },
@@ -3032,7 +3036,6 @@ bool WrappedVulkan::EndFrameCapture(DeviceOwnedWindow devWnd)
   }
 
   // gather backbuffer screenshot
-  const uint32_t maxSize = 2048;
   RenderDoc::FramePixels fp;
 
   if(backbuffer != VK_NULL_HANDLE)
@@ -3176,9 +3179,8 @@ bool WrappedVulkan::EndFrameCapture(DeviceOwnedWindow devWnd)
     CHECK_VKR(this, vkr);
     RDCASSERT(pData != NULL);
 
-    fp.len = (uint32_t)readbackMem.size;
-    fp.data = new uint8_t[fp.len];
-    memcpy(fp.data, pData, fp.len);
+    fp.pixels.resize((size_t)readbackMem.size);
+    memcpy(fp.pixels.data(), pData, fp.pixels.size());
 
     VkMappedMemoryRange range = {
         VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE,
@@ -3204,7 +3206,6 @@ bool WrappedVulkan::EndFrameCapture(DeviceOwnedWindow devWnd)
     fp.stride = fmt.compByteWidth * fmt.compCount;
     fp.bpc = fmt.compByteWidth;
     fp.bgra = fmt.BGRAOrder();
-    fp.max_width = maxSize;
     fp.pitch_requirement = 8;
     switch(fmt.type)
     {
@@ -3794,13 +3795,8 @@ RDResult WrappedVulkan::ReadLogInitialisation(RDCFile *rdc, bool storeStructured
 
     uint64_t offsetEnd = reader->GetOffset();
 
-    // only set progress after we've initialised the debug manager, to prevent progress jumping
-    // backwards.
-    if(m_DebugManager || IsStructuredExporting(m_State))
-    {
-      RenderDoc::Inst().SetProgress(LoadProgress::FileInitialRead,
-                                    float(offsetEnd) / float(reader->GetSize()));
-    }
+    RenderDoc::Inst().SetProgress(LoadProgress::FileInitialRead,
+                                  float(offsetEnd) / float(reader->GetSize()));
 
     if((SystemChunk)context == SystemChunk::CaptureScope)
     {
@@ -5076,6 +5072,52 @@ bool WrappedVulkan::ProcessChunk(ReadSerialiser &ser, VulkanChunk chunk)
     case VulkanChunk::vkCmdSetDepthBias2EXT:
       return Serialise_vkCmdSetDepthBias2EXT(ser, VK_NULL_HANDLE, NULL);
 
+    case VulkanChunk::vkCmdBindIndexBuffer3KHR:
+      return Serialise_vkCmdBindIndexBuffer3KHR(ser, VK_NULL_HANDLE, NULL);
+    case VulkanChunk::vkCmdBindVertexBuffers3KHR:
+      return Serialise_vkCmdBindVertexBuffers3KHR(ser, VK_NULL_HANDLE, 0, 0, NULL);
+    case VulkanChunk::vkCmdCopyImageToMemoryKHR:
+      return Serialise_vkCmdCopyImageToMemoryKHR(ser, VK_NULL_HANDLE, NULL);
+    case VulkanChunk::vkCmdCopyMemoryKHR:
+      return Serialise_vkCmdCopyMemoryKHR(ser, VK_NULL_HANDLE, NULL);
+    case VulkanChunk::vkCmdCopyMemoryToImageKHR:
+      return Serialise_vkCmdCopyMemoryToImageKHR(ser, VK_NULL_HANDLE, NULL);
+    case VulkanChunk::vkCmdCopyQueryPoolResultsToMemoryKHR:
+      return Serialise_vkCmdCopyQueryPoolResultsToMemoryKHR(ser, VK_NULL_HANDLE, VK_NULL_HANDLE, 0,
+                                                            0, NULL, 0, 0);
+    case VulkanChunk::vkCmdDispatchIndirect2KHR:
+      return Serialise_vkCmdDispatchIndirect2KHR(ser, VK_NULL_HANDLE, NULL);
+    case VulkanChunk::vkCmdDrawIndexedIndirect2KHR:
+      return Serialise_vkCmdDrawIndexedIndirect2KHR(ser, VK_NULL_HANDLE, NULL);
+    case VulkanChunk::vkCmdDrawIndirect2KHR:
+      return Serialise_vkCmdDrawIndirect2KHR(ser, VK_NULL_HANDLE, NULL);
+    case VulkanChunk::vkCmdFillMemoryKHR:
+      return Serialise_vkCmdFillMemoryKHR(ser, VK_NULL_HANDLE, NULL, 0, 0);
+    case VulkanChunk::vkCmdUpdateMemoryKHR:
+      return Serialise_vkCmdUpdateMemoryKHR(ser, VK_NULL_HANDLE, NULL, 0, 0, NULL);
+    case VulkanChunk::vkCmdDrawMeshTasksIndirectCount2EXT:
+      return Serialise_vkCmdDrawMeshTasksIndirectCount2EXT(ser, VK_NULL_HANDLE, NULL);
+    case VulkanChunk::vkCmdWriteMarkerToMemoryAMD:
+      return Serialise_vkCmdWriteMarkerToMemoryAMD(ser, VK_NULL_HANDLE, NULL);
+    case VulkanChunk::vkCmdBeginConditionalRendering2EXT:
+      return Serialise_vkCmdBeginConditionalRendering2EXT(ser, VK_NULL_HANDLE, NULL);
+    case VulkanChunk::vkCmdDrawMeshTasksIndirect2EXT:
+      return Serialise_vkCmdDrawMeshTasksIndirect2EXT(ser, VK_NULL_HANDLE, NULL);
+    case VulkanChunk::vkCmdBeginTransformFeedback2EXT:
+      return Serialise_vkCmdBeginTransformFeedback2EXT(ser, VK_NULL_HANDLE, 0, 0, NULL);
+    case VulkanChunk::vkCmdBindTransformFeedbackBuffers2EXT:
+      return Serialise_vkCmdBindTransformFeedbackBuffers2EXT(ser, VK_NULL_HANDLE, 0, 0, NULL);
+    case VulkanChunk::vkCmdDrawIndirectByteCount2EXT:
+      return Serialise_vkCmdDrawIndirectByteCount2EXT(ser, VK_NULL_HANDLE, 0, 0, NULL, 0, 0);
+    case VulkanChunk::vkCmdEndTransformFeedback2EXT:
+      return Serialise_vkCmdEndTransformFeedback2EXT(ser, VK_NULL_HANDLE, 0, 0, NULL);
+    case VulkanChunk::vkCreateAccelerationStructure2KHR:
+      return Serialise_vkCreateAccelerationStructure2KHR(ser, VK_NULL_HANDLE, NULL, NULL, NULL);
+    case VulkanChunk::vkCmdDrawIndexedIndirectCount2KHR:
+      return Serialise_vkCmdDrawIndexedIndirectCount2KHR(ser, VK_NULL_HANDLE, NULL);
+    case VulkanChunk::vkCmdDrawIndirectCount2KHR:
+      return Serialise_vkCmdDrawIndirectCount2KHR(ser, VK_NULL_HANDLE, NULL);
+
     // chunks that are reserved but not yet serialised
     case VulkanChunk::vkResetCommandPool:
     case VulkanChunk::vkCreateDepthTargetView:
@@ -5587,7 +5629,7 @@ void WrappedVulkan::AddDebugMessage(MessageCategory c, MessageSeverity sv, Messa
 void WrappedVulkan::AddDebugMessage(DebugMessage msg)
 {
   if(IsLoading(m_State))
-    m_LoadingEventNode.debugMessages.push_back(msg);
+    GetLoadingEventNode().debugMessages.push_back(msg);
   else
     m_DebugMessages.push_back(msg);
 }
@@ -5985,6 +6027,10 @@ bool WrappedVulkan::IsPartialRenderPassActiveUnsuspended()
 
 bool WrappedVulkan::ShouldUpdateRenderpassActive(ResourceId cmdId, bool dynamicRendering)
 {
+  // loading will replay all events
+  if(IsLoading(m_State))
+    return false;
+
   if(m_OutsideCmdBuffer != VK_NULL_HANDLE)
     return true;
 
@@ -5998,6 +6044,10 @@ bool WrappedVulkan::ShouldUpdateRenderpassActive(ResourceId cmdId, bool dynamicR
 
 bool WrappedVulkan::InRerecordRange(ResourceId cmdid)
 {
+  // loading will replay all events
+  if(IsLoading(m_State))
+    return true;
+
   // if we have an outside command buffer, assume the range is valid and we're replaying all events
   // onto it.
   if(m_OutsideCmdBuffer != VK_NULL_HANDLE)
@@ -6304,43 +6354,51 @@ void WrappedVulkan::AddUsage(VulkanEventNode &eventNode)
   if(!(action.flags & DrawMask))
     return;
 
-  const VulkanRenderState &state = m_BakedCmdBufferInfo[m_LastCmdBufferID].state;
-
-  //////////////////////////////
-  // Vertex input
-
-  if(action.flags & ActionFlags::Drawcall)
-  {
-    if(action.flags & ActionFlags::Indexed && state.ibuffer.buf != ResourceId())
-      eventNode.resourceUsage.push_back(make_rdcpair(state.ibuffer.buf, ResourceUsage::IndexBuffer));
-
-    for(size_t i = 0; i < state.vbuffers.size(); i++)
-    {
-      if(state.vbuffers[i].buf != ResourceId())
-      {
-        eventNode.resourceUsage.push_back(
-            make_rdcpair(state.vbuffers[i].buf, ResourceUsage::VertexBuffer));
-      }
-    }
-
-    for(uint32_t i = state.firstxfbcounter;
-        i < state.firstxfbcounter + state.xfbcounters.size() && i < state.xfbbuffers.size(); i++)
-    {
-      if(state.xfbbuffers[i].buf != ResourceId())
-      {
-        eventNode.resourceUsage.push_back(
-            make_rdcpair(state.xfbbuffers[i].buf, ResourceUsage::StreamOut));
-      }
-    }
-  }
-
-  //////////////////////////////
-  // Framebuffer/renderpass
-
   bool compute = bool(action.flags & ActionFlags::Dispatch);
 
+  const VulkanRenderState &state = m_BakedCmdBufferInfo[m_LastCmdBufferID].state;
+
   if(!compute)
+  {
+    //////////////////////////////
+    // Vertex input
+
+    if(action.flags & ActionFlags::Drawcall)
+    {
+      if(action.flags & ActionFlags::Indexed && state.ibuffer.buf != ResourceId())
+        eventNode.AddResourceUsage(state.ibuffer.buf, ResourceUsage::IndexBuffer);
+
+      rdcarray<bool> usedVBs;
+      usedVBs.resize(state.vbuffers.size());
+      for(size_t i = 0; i < state.vbuffers.size(); i++)
+        usedVBs[i] = false;
+
+      for(size_t i = 0; i < state.vertexBindings.size(); ++i)
+      {
+        size_t bind = state.vertexBindings[i].binding;
+        if(bind < usedVBs.size())
+          usedVBs[bind] = true;
+      }
+
+      for(size_t i = 0; i < state.vbuffers.size(); i++)
+      {
+        if(state.vbuffers[i].buf != ResourceId() && usedVBs[i])
+          eventNode.AddResourceUsage(state.vbuffers[i].buf, ResourceUsage::VertexBuffer);
+      }
+
+      for(uint32_t i = state.firstxfbcounter;
+          i < state.firstxfbcounter + state.xfbcounters.size() && i < state.xfbbuffers.size(); i++)
+      {
+        if(state.xfbbuffers[i].buf != ResourceId())
+          eventNode.AddResourceUsage(state.xfbbuffers[i].buf, ResourceUsage::StreamOut);
+      }
+    }
+
+    //////////////////////////////
+    // Framebuffer/renderpass
+
     AddFramebufferUsage(eventNode, state);
+  }
 
   const VulkanStatePipeline &pipeState = (compute ? state.compute : state.graphics);
 
@@ -6415,7 +6473,6 @@ void WrappedVulkan::AddUsageForDescriptorBuffers(VulkanEventNode &eventNode,
     if(sh.module == ResourceId())
       continue;
 
-    ResourceId origPipe = pipe;
     ResourceId origShad = sh.module;
 
     for(const ConstantBlock &constantBlock : sh.refl->constantBlocks)
@@ -6427,7 +6484,7 @@ void WrappedVulkan::AddUsageForDescriptorBuffers(VulkanEventNode &eventNode,
       AddUsageForDescriptorBufferBind(
           eventNode, def, descriptorBytes, DescriptorDataSize(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER),
           DescriptorType::ConstantBuffer, constantBlock.fixedBindSetOrSpace,
-          constantBlock.fixedBindNumber, ResourceUsage(uint32_t(ResourceUsage::VS_Constants) + shad));
+          constantBlock.fixedBindNumber, CBUsage(shad));
     }
 
     for(const ShaderResource &res : sh.refl->readOnlyResources)
@@ -6435,8 +6492,7 @@ void WrappedVulkan::AddUsageForDescriptorBuffers(VulkanEventNode &eventNode,
       AddUsageForDescriptorBufferBind(
           eventNode, def, descriptorBytes,
           DescriptorDataSize(MakeVkDescriptorType(res.descriptorType, res.isInputAttachment)),
-          res.descriptorType, res.fixedBindSetOrSpace, res.fixedBindNumber,
-          ResourceUsage(uint32_t(ResourceUsage::VS_Resource) + shad));
+          res.descriptorType, res.fixedBindSetOrSpace, res.fixedBindNumber, ResUsage(shad));
     }
 
     for(const ShaderResource &res : sh.refl->readWriteResources)
@@ -6444,8 +6500,7 @@ void WrappedVulkan::AddUsageForDescriptorBuffers(VulkanEventNode &eventNode,
       AddUsageForDescriptorBufferBind(
           eventNode, def, descriptorBytes,
           DescriptorDataSize(MakeVkDescriptorType(res.descriptorType, false)), res.descriptorType,
-          res.fixedBindSetOrSpace, res.fixedBindNumber,
-          ResourceUsage(uint32_t(ResourceUsage::VS_RWResource) + shad));
+          res.fixedBindSetOrSpace, res.fixedBindNumber, RWResUsage(shad));
     }
   }
 
@@ -6547,7 +6602,6 @@ void WrappedVulkan::AddUsageForDescriptorSets(VulkanEventNode &eventNode)
     if(sh.module == ResourceId())
       continue;
 
-    ResourceId origPipe = pipe;
     ResourceId origShad = sh.module;
 
     for(const ConstantBlock &constantBlock : sh.refl->constantBlocks)
@@ -6557,20 +6611,19 @@ void WrappedVulkan::AddUsageForDescriptorSets(VulkanEventNode &eventNode)
         continue;
 
       AddUsageForDescriptorSetBind(eventNode, constantBlock.fixedBindSetOrSpace,
-                                   constantBlock.fixedBindNumber,
-                                   ResourceUsage(uint32_t(ResourceUsage::VS_Constants) + shad));
+                                   constantBlock.fixedBindNumber, CBUsage(shad));
     }
 
     for(const ShaderResource &res : sh.refl->readOnlyResources)
     {
       AddUsageForDescriptorSetBind(eventNode, res.fixedBindSetOrSpace, res.fixedBindNumber,
-                                   ResourceUsage(uint32_t(ResourceUsage::VS_Resource) + shad));
+                                   ResUsage(shad));
     }
 
     for(const ShaderResource &res : sh.refl->readWriteResources)
     {
       AddUsageForDescriptorSetBind(eventNode, res.fixedBindSetOrSpace, res.fixedBindNumber,
-                                   ResourceUsage(uint32_t(ResourceUsage::VS_RWResource) + shad));
+                                   RWResUsage(shad));
     }
   }
 }
@@ -6706,7 +6759,7 @@ void WrappedVulkan::AddUsageForDescriptor(VulkanEventNode &eventNode, const Desc
   }
 
   if(id != ResourceId())
-    eventNode.resourceUsage.push_back(make_rdcpair(id, usage));
+    eventNode.AddResourceUsage(id, usage);
 }
 
 void WrappedVulkan::AddFramebufferUsage(VulkanEventNode &eventNode,
@@ -6743,8 +6796,8 @@ void WrappedVulkan::AddFramebufferUsage(VulkanEventNode &eventNode,
         uint32_t att = sub.inputAttachments[i];
         if(att == VK_ATTACHMENT_UNUSED)
           continue;
-        eventNode.resourceUsage.push_back(
-            make_rdcpair(c.m_ImageView[fbattachments[att]].image, ResourceUsage::InputTarget));
+        eventNode.AddResourceUsage(c.m_ImageView[fbattachments[att]].image,
+                                   ResourceUsage::InputTarget);
       }
 
       for(size_t i = 0; i < sub.colorAttachments.size(); i++)
@@ -6752,16 +6805,16 @@ void WrappedVulkan::AddFramebufferUsage(VulkanEventNode &eventNode,
         uint32_t att = sub.colorAttachments[i];
         if(att == VK_ATTACHMENT_UNUSED)
           continue;
-        eventNode.resourceUsage.push_back(make_rdcpair(
+        eventNode.AddResourceUsage(
             c.m_ImageView[fbattachments[att]].image,
-            sub.customResolve ? ResourceUsage::ResolveDst : ResourceUsage::ColorTarget));
+            sub.customResolve ? ResourceUsage::ResolveDst : ResourceUsage::ColorTarget);
       }
 
       if(sub.depthstencilAttachment >= 0)
       {
         int32_t att = sub.depthstencilAttachment;
-        eventNode.resourceUsage.push_back(make_rdcpair(c.m_ImageView[fbattachments[att]].image,
-                                                       ResourceUsage::DepthStencilTarget));
+        eventNode.AddResourceUsage(c.m_ImageView[fbattachments[att]].image,
+                                   ResourceUsage::DepthStencilTarget);
       }
     }
   }
@@ -6778,15 +6831,15 @@ void WrappedVulkan::AddFramebufferUsage(VulkanEventNode &eventNode,
                              (dyn.color[i].resolveMode & VK_RESOLVE_MODE_CUSTOM_BIT_EXT);
       if(!isCustomResolve)
       {
-        eventNode.resourceUsage.push_back(make_rdcpair(
-            c.m_ImageView[GetResID(dyn.color[i].imageView)].image, ResourceUsage::ColorTarget));
+        eventNode.AddResourceUsage(c.m_ImageView[GetResID(dyn.color[i].imageView)].image,
+                                   ResourceUsage::ColorTarget);
       }
       else
       {
-        eventNode.resourceUsage.push_back(make_rdcpair(
-            c.m_ImageView[GetResID(dyn.color[i].imageView)].image, ResourceUsage::InputTarget));
-        eventNode.resourceUsage.push_back(make_rdcpair(
-            c.m_ImageView[GetResID(dyn.color[i].resolveImageView)].image, ResourceUsage::ResolveDst));
+        eventNode.AddResourceUsage(c.m_ImageView[GetResID(dyn.color[i].imageView)].image,
+                                   ResourceUsage::InputTarget);
+        eventNode.AddResourceUsage(c.m_ImageView[GetResID(dyn.color[i].resolveImageView)].image,
+                                   ResourceUsage::ResolveDst);
       }
     }
 
@@ -6796,15 +6849,15 @@ void WrappedVulkan::AddFramebufferUsage(VulkanEventNode &eventNode,
                              (dyn.depth.resolveMode & VK_RESOLVE_MODE_CUSTOM_BIT_EXT);
       if(!isCustomResolve)
       {
-        eventNode.resourceUsage.push_back(make_rdcpair(
-            c.m_ImageView[GetResID(dyn.depth.imageView)].image, ResourceUsage::DepthStencilTarget));
+        eventNode.AddResourceUsage(c.m_ImageView[GetResID(dyn.depth.imageView)].image,
+                                   ResourceUsage::DepthStencilTarget);
       }
       else
       {
-        eventNode.resourceUsage.push_back(make_rdcpair(
-            c.m_ImageView[GetResID(dyn.depth.imageView)].image, ResourceUsage::InputTarget));
-        eventNode.resourceUsage.push_back(make_rdcpair(
-            c.m_ImageView[GetResID(dyn.depth.resolveImageView)].image, ResourceUsage::ResolveDst));
+        eventNode.AddResourceUsage(c.m_ImageView[GetResID(dyn.depth.imageView)].image,
+                                   ResourceUsage::InputTarget);
+        eventNode.AddResourceUsage(c.m_ImageView[GetResID(dyn.depth.resolveImageView)].image,
+                                   ResourceUsage::ResolveDst);
       }
     }
 
@@ -6815,15 +6868,15 @@ void WrappedVulkan::AddFramebufferUsage(VulkanEventNode &eventNode,
       if(!isCustomResolve)
 
       {
-        eventNode.resourceUsage.push_back(make_rdcpair(
-            c.m_ImageView[GetResID(dyn.stencil.imageView)].image, ResourceUsage::DepthStencilTarget));
+        eventNode.AddResourceUsage(c.m_ImageView[GetResID(dyn.stencil.imageView)].image,
+                                   ResourceUsage::DepthStencilTarget);
       }
       else
       {
-        eventNode.resourceUsage.push_back(make_rdcpair(
-            c.m_ImageView[GetResID(dyn.stencil.imageView)].image, ResourceUsage::InputTarget));
-        eventNode.resourceUsage.push_back(make_rdcpair(
-            c.m_ImageView[GetResID(dyn.stencil.resolveImageView)].image, ResourceUsage::ResolveDst));
+        eventNode.AddResourceUsage(c.m_ImageView[GetResID(dyn.stencil.imageView)].image,
+                                   ResourceUsage::InputTarget);
+        eventNode.AddResourceUsage(c.m_ImageView[GetResID(dyn.stencil.resolveImageView)].image,
+                                   ResourceUsage::ResolveDst);
       }
     }
   }

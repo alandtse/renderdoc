@@ -133,6 +133,27 @@ enum class PerFragmentQueryType
   PrimitiveId
 };
 
+static bool IsDualSource(GLenum factor)
+{
+  return factor == eGL_SRC1_COLOR || factor == eGL_SRC1_ALPHA ||
+         factor == eGL_ONE_MINUS_SRC1_COLOR || factor == eGL_ONE_MINUS_SRC1_COLOR;
+}
+
+static bool IsDualSource(const GLRenderState &rs)
+{
+  for(size_t i = 0; i < ARRAY_COUNT(rs.Blends); i++)
+  {
+    if(!rs.Blends[i].Enabled)
+      continue;
+
+    if(IsDualSource(rs.Blends[i].SourceRGB) || IsDualSource(rs.Blends[i].SourceRGB) ||
+       IsDualSource(rs.Blends[i].DestinationRGB) || IsDualSource(rs.Blends[i].DestinationAlpha))
+      return true;
+  }
+
+  return false;
+}
+
 GLuint RefreshUniforms(WrappedOpenGL *driver, GLRenderState &rs, GLuint dstProgram)
 {
   ContextPair &ctx = driver->GetCtx();
@@ -1035,7 +1056,8 @@ struct ScopedReadPixelsSanitiser
 
 void readPixelValues(WrappedOpenGL *driver, const GLPixelHistoryResources &resources,
                      const CopyFramebuffer &copyFramebuffer, rdcarray<PixelModification> &history,
-                     int historyIndex, ModType modType, bool readStencil, uint32_t numPixels)
+                     int historyIndex, ModType modType, bool readStencil, uint32_t numPixels,
+                     bool perfrag)
 {
   ScopedReadPixelsSanitiser scope;
 
@@ -1138,6 +1160,9 @@ void readPixelValues(WrappedOpenGL *driver, const GLPixelHistoryResources &resou
                                                         : history[historyIndex + i].postMod.stencil;
       }
     }
+
+    if(perfrag && history[historyIndex + i].shaderDiscarded)
+      continue;
 
     if(modType == ModType::PreMod)
       history[historyIndex + i].preMod = modValue;
@@ -1269,7 +1294,7 @@ void QueryPrePostModPixelValues(WrappedOpenGL *driver, GLPixelHistoryResources &
           if(premodCopyFramebuffer.framebufferId != ~0u)
           {
             readPixelValues(driver, resources, premodCopyFramebuffer, history, preModLastIdx,
-                            ModType::PreMod, true, (uint32_t)(i - preModLastIdx));
+                            ModType::PreMod, true, (uint32_t)(i - preModLastIdx), false);
           }
           preModLastIdx = int(i);
         }
@@ -1342,7 +1367,7 @@ void QueryPrePostModPixelValues(WrappedOpenGL *driver, GLPixelHistoryResources &
           if(postmodCopyFramebuffer.framebufferId != ~0u)
           {
             readPixelValues(driver, resources, postmodCopyFramebuffer, history, postModLastIdx,
-                            ModType::PostMod, true, (uint32_t)(i - postModLastIdx));
+                            ModType::PostMod, true, (uint32_t)(i - postModLastIdx), false);
           }
           postModLastIdx = int(i);
         }
@@ -1376,12 +1401,12 @@ void QueryPrePostModPixelValues(WrappedOpenGL *driver, GLPixelHistoryResources &
   if(numSamples == 1 && premodCopyFramebuffer.framebufferId != 0u)
   {
     readPixelValues(driver, resources, premodCopyFramebuffer, history, preModLastIdx,
-                    ModType::PreMod, true, int(modEvents.size()) - preModLastIdx);
+                    ModType::PreMod, true, int(modEvents.size()) - preModLastIdx, false);
   }
   if(numSamples == 1 && postmodCopyFramebuffer.framebufferId != 0u)
   {
     readPixelValues(driver, resources, postmodCopyFramebuffer, history, postModLastIdx,
-                    ModType::PostMod, true, int(modEvents.size()) - postModLastIdx);
+                    ModType::PostMod, true, int(modEvents.size()) - preModLastIdx, false);
   }
 }
 
@@ -1453,7 +1478,7 @@ EventFragmentData QueryNumFragmentsByEvent(WrappedOpenGL *driver, GLPixelHistory
           getShaderOutFramebuffer(driver, colIdx, resources, key, width, height);
       driver->glBindFramebuffer(eGL_DRAW_FRAMEBUFFER, framebuffer.framebufferId);
       driver->glBindFramebuffer(eGL_READ_FRAMEBUFFER, framebuffer.framebufferId);
-      glReadBuffer(GLenum(eGL_COLOR_ATTACHMENT0 + colIdx));
+      driver->glReadBuffer(GLenum(eGL_COLOR_ATTACHMENT0 + colIdx));
     }
     else
     {
@@ -1463,7 +1488,7 @@ EventFragmentData QueryNumFragmentsByEvent(WrappedOpenGL *driver, GLPixelHistory
         driver->glFramebufferTexture(eGL_FRAMEBUFFER, GLenum(eGL_COLOR_ATTACHMENT0 + a), 0, 0);
       driver->glFramebufferTexture(eGL_FRAMEBUFFER, GLenum(eGL_COLOR_ATTACHMENT0 + colIdx),
                                    resources.fullPrecisionColorImage, 0);
-      glReadBuffer(GLenum(eGL_COLOR_ATTACHMENT0 + colIdx));
+      driver->glReadBuffer(GLenum(eGL_COLOR_ATTACHMENT0 + colIdx));
     }
 
     rdcarray<GLenum> drawBufs;
@@ -1500,8 +1525,12 @@ EventFragmentData QueryNumFragmentsByEvent(WrappedOpenGL *driver, GLPixelHistory
 
     driver->glSampleMaski(0, 1u << sampleIndex);
 
-    // replay event
-    driver->ReplayLog(modEvents[i].eventId, modEvents[i].eventId, eReplay_OnlyDraw);
+    {
+      GLMarkerRegion shadOutRegion(StringFormat::Fmt("Shader Out for %u", modEvents[i].eventId));
+
+      // replay event
+      driver->ReplayLog(modEvents[i].eventId, modEvents[i].eventId, eReplay_OnlyDraw);
+    }
 
     uint32_t numFragments = 0;
     uint32_t numFragmentsWithoutDiscard = 0;
@@ -1539,6 +1568,30 @@ EventFragmentData QueryNumFragmentsByEvent(WrappedOpenGL *driver, GLPixelHistory
 
         if(resources.depthTarget)
           RDCEraseEl(history[i].shaderOut.col);
+
+        history[i].dualSourceColor.SetInvalid();
+
+        if(IsDualSource(state) && !resources.depthTarget)
+        {
+          GLMarkerRegion shadOutRegion(
+              StringFormat::Fmt("Dual Source Shader Out for %u", modEvents[i].eventId));
+
+          driver->glEnable(eGL_BLEND);
+          driver->glBlendEquation(eGL_FUNC_ADD);
+          driver->glBlendFuncSeparate(eGL_ZERO, eGL_SRC1_COLOR, eGL_ZERO, eGL_SRC1_ALPHA);
+
+          driver->glClearColor(1.0, 1.0, 1.0, 1.0);
+          driver->glClear(eGL_COLOR_BUFFER_BIT);
+
+          driver->ReplayLog(modEvents[i].eventId, modEvents[i].eventId, eReplay_OnlyDraw);
+
+          history[i].dualSourceColor.col = PixelValue();
+          history[i].dualSourceColor.depth = -1.0f;
+          history[i].dualSourceColor.stencil = -1;
+
+          driver->glReadPixels(x, y, 1, 1, eGL_RGBA, eGL_FLOAT,
+                               (void *)history[i].dualSourceColor.col.floatValue.data());
+        }
       }
       else
       {
@@ -1559,19 +1612,56 @@ EventFragmentData QueryNumFragmentsByEvent(WrappedOpenGL *driver, GLPixelHistory
         GLenum savedReadBuffer;
         driver->glGetIntegerv(eGL_READ_BUFFER, (GLint *)&savedReadBuffer);
 
-        glReadBuffer(eGL_COLOR_ATTACHMENT0);
-        SafeBlitFramebuffer(x, y, x + 1, y + 1, 0, 0, 1, 1, getFramebufferCopyMask(driver),
-                            eGL_NEAREST);
+        driver->glReadBuffer(eGL_COLOR_ATTACHMENT0);
+
+        {
+          GLMarkerRegion shadOutRegion(
+              StringFormat::Fmt("MSAA Readback of Shader Out for %u", modEvents[i].eventId));
+
+          SafeBlitFramebuffer(x, y, x + 1, y + 1, 0, 0, 1, 1, getFramebufferCopyMask(driver),
+                              eGL_NEAREST);
+
+          history[i].shaderOut =
+              readShaderOutMS(driver, resources, copyFramebuffer, sampleIndex, 0, 0);
+          numFragments = history[i].shaderOut.stencil;
+          history[i].shaderOut.stencil = history[i].postMod.stencil;
+        }
 
         driver->glReadBuffer(savedReadBuffer);
         driver->glBindFramebuffer(eGL_DRAW_FRAMEBUFFER, savedDrawFramebuffer);
 
-        history[i].shaderOut = readShaderOutMS(driver, resources, copyFramebuffer, sampleIndex, 0, 0);
-        numFragments = history[i].shaderOut.stencil;
-        history[i].shaderOut.stencil = history[i].postMod.stencil;
-
         if(resources.depthTarget)
           RDCEraseEl(history[i].shaderOut.col);
+
+        history[i].dualSourceColor.SetInvalid();
+
+        if(IsDualSource(state) && !resources.depthTarget)
+        {
+          GLMarkerRegion shadOutRegion(
+              StringFormat::Fmt("MSAA Dual Source Shader Out for %u", modEvents[i].eventId));
+
+          driver->glEnable(eGL_BLEND);
+          driver->glBlendEquation(eGL_FUNC_ADD);
+          driver->glBlendFuncSeparate(eGL_ZERO, eGL_SRC1_COLOR, eGL_ZERO, eGL_SRC1_ALPHA);
+
+          driver->glClearColor(1.0, 1.0, 1.0, 1.0);
+          driver->glClear(eGL_COLOR_BUFFER_BIT);
+
+          driver->ReplayLog(modEvents[i].eventId, modEvents[i].eventId, eReplay_OnlyDraw);
+
+          driver->glBindFramebuffer(eGL_DRAW_FRAMEBUFFER, copyFramebuffer.framebufferId);
+
+          SafeBlitFramebuffer(x, y, x + 1, y + 1, 0, 0, 1, 1, getFramebufferCopyMask(driver),
+                              eGL_NEAREST);
+
+          history[i].dualSourceColor =
+              readShaderOutMS(driver, resources, copyFramebuffer, sampleIndex, 0, 0);
+          history[i].dualSourceColor.depth = -1.0f;
+          history[i].dualSourceColor.stencil = -1;
+
+          driver->glReadBuffer(savedReadBuffer);
+          driver->glBindFramebuffer(eGL_DRAW_FRAMEBUFFER, savedDrawFramebuffer);
+        }
       }
 
       GLint currentProgram = 0;
@@ -1598,7 +1688,7 @@ EventFragmentData QueryNumFragmentsByEvent(WrappedOpenGL *driver, GLPixelHistory
             driver, resources.copyFramebuffers, ModType::PostMod, numSamples, int(modEvents.size()),
             eGL_DEPTH32F_STENCIL8, eGL_DEPTH32F_STENCIL8, copyFramebufferColourFormat);
         driver->glBindFramebuffer(eGL_DRAW_FRAMEBUFFER, copyFramebuffer.framebufferId);
-        glReadBuffer(eGL_COLOR_ATTACHMENT0);
+        driver->glReadBuffer(eGL_COLOR_ATTACHMENT0);
         SafeBlitFramebuffer(x, y, x + 1, y + 1, 0, 0, 1, 1, getFramebufferCopyMask(driver),
                             eGL_NEAREST);
         numFragmentsWithoutDiscard =
@@ -1815,7 +1905,14 @@ void QueryShaderOutPerFragment(WrappedOpenGL *driver, GLReplay *replay,
 
     driver->glClearStencil(0);
     driver->glClearColor(0, 0, 0, 0);
-    driver->glClearDepth(0);
+    if(driver->isGLESMode())
+    {
+      driver->glClearDepthf(0.0f);
+    }
+    else
+    {
+      driver->glClearDepth(0);
+    }
     driver->glClearStencil(0);
 
     driver->glEnable(eGL_DEPTH_TEST);
@@ -1972,6 +2069,8 @@ void QueryShaderOutPerFragment(WrappedOpenGL *driver, GLReplay *replay,
             historyIndex->postMod.stencil = -2;
           else
             historyIndex->postMod.stencil = -1;
+          if(historyIndex > history.begin() && (historyIndex - 1)->eventId == historyIndex->eventId)
+            historyIndex->preMod = (historyIndex - 1)->postMod;
           historyIndex++;
           continue;
         }
@@ -1986,7 +2085,7 @@ void QueryShaderOutPerFragment(WrappedOpenGL *driver, GLReplay *replay,
             getShaderOutFramebuffer(driver, colIdx, resources, key, width, height);
         driver->glBindFramebuffer(eGL_DRAW_FRAMEBUFFER, framebuffer.framebufferId);
         driver->glBindFramebuffer(eGL_READ_FRAMEBUFFER, framebuffer.framebufferId);
-        glReadBuffer(GLenum(eGL_COLOR_ATTACHMENT0 + colIdx));
+        driver->glReadBuffer(GLenum(eGL_COLOR_ATTACHMENT0 + colIdx));
       }
       else
       {
@@ -1996,7 +2095,7 @@ void QueryShaderOutPerFragment(WrappedOpenGL *driver, GLReplay *replay,
           driver->glFramebufferTexture(eGL_FRAMEBUFFER, GLenum(eGL_COLOR_ATTACHMENT0 + a), 0, 0);
         driver->glFramebufferTexture(eGL_FRAMEBUFFER, GLenum(eGL_COLOR_ATTACHMENT0 + colIdx),
                                      resources.fullPrecisionColorImage, 0);
-        glReadBuffer(GLenum(eGL_COLOR_ATTACHMENT0 + colIdx));
+        driver->glReadBuffer(GLenum(eGL_COLOR_ATTACHMENT0 + colIdx));
       }
 
       rdcarray<GLenum> drawBufs;
@@ -2006,7 +2105,12 @@ void QueryShaderOutPerFragment(WrappedOpenGL *driver, GLReplay *replay,
 
       driver->glClear(eGL_STENCIL_BUFFER_BIT | eGL_COLOR_BUFFER_BIT | eGL_DEPTH_BUFFER_BIT);
 
-      driver->ReplayLog(modEvents[i].eventId, modEvents[i].eventId, eReplay_OnlyDraw);
+      {
+        GLMarkerRegion shadOutRegion(
+            StringFormat::Fmt("Shader Out for %u fragment %u", modEvents[i].eventId, j));
+
+        driver->ReplayLog(modEvents[i].eventId, modEvents[i].eventId, eReplay_OnlyDraw);
+      }
 
       if(numSamples == 1)
       {
@@ -2035,6 +2139,30 @@ void QueryShaderOutPerFragment(WrappedOpenGL *driver, GLReplay *replay,
         historyIndex->shaderOut = modValue;
         if(resources.depthTarget)
           RDCEraseEl(historyIndex->shaderOut.col);
+
+        historyIndex->dualSourceColor.SetInvalid();
+
+        if(IsDualSource(state) && !resources.depthTarget)
+        {
+          GLMarkerRegion shadOutRegion(StringFormat::Fmt(
+              "Dual Source Shader Out for %u fragment %u", modEvents[i].eventId, j));
+
+          driver->glEnable(eGL_BLEND);
+          driver->glBlendEquation(eGL_FUNC_ADD);
+          driver->glBlendFuncSeparate(eGL_ZERO, eGL_SRC1_COLOR, eGL_ZERO, eGL_SRC1_ALPHA);
+
+          driver->glClearColor(1.0, 1.0, 1.0, 1.0);
+          driver->glClear(eGL_COLOR_BUFFER_BIT);
+
+          driver->ReplayLog(modEvents[i].eventId, modEvents[i].eventId, eReplay_OnlyDraw);
+
+          historyIndex->dualSourceColor.col = PixelValue();
+          historyIndex->dualSourceColor.depth = -1.0f;
+          historyIndex->dualSourceColor.stencil = -1;
+
+          driver->glReadPixels(x, y, 1, 1, eGL_RGBA, eGL_FLOAT,
+                               (void *)historyIndex->dualSourceColor.col.floatValue.data());
+        }
       }
       else
       {
@@ -2043,19 +2171,60 @@ void QueryShaderOutPerFragment(WrappedOpenGL *driver, GLReplay *replay,
                 ? shaderOutColourFormat
                 : eGL_RGBA32F;
 
+        GLint savedDrawFramebuffer;
+        driver->glGetIntegerv(eGL_DRAW_FRAMEBUFFER_BINDING, &savedDrawFramebuffer);
+
         const CopyFramebuffer &copyFramebuffer = getCopyFramebuffer(
             driver, resources.copyFramebuffers, ModType::PostMod, numSamples, int(modEvents.size()),
             eGL_DEPTH32F_STENCIL8, eGL_DEPTH32F_STENCIL8, copyFramebufferColourFormat);
+
         driver->glBindFramebuffer(eGL_DRAW_FRAMEBUFFER, copyFramebuffer.framebufferId);
-        glReadBuffer(eGL_COLOR_ATTACHMENT0);
-        SafeBlitFramebuffer(x, y, x + 1, y + 1, 0, 0, 1, 1, getFramebufferCopyMask(driver),
-                            eGL_NEAREST);
-        int oldStencil = historyIndex->shaderOut.stencil;
-        historyIndex->shaderOut =
-            readShaderOutMS(driver, resources, copyFramebuffer, sampleIndex, 0, 0);
-        historyIndex->shaderOut.stencil = oldStencil;
+        driver->glReadBuffer(eGL_COLOR_ATTACHMENT0);
+
+        {
+          GLMarkerRegion shadOutRegion(StringFormat::Fmt(
+              "MSAA Readback of Shader Out for %u fragment %u", modEvents[i].eventId, j));
+
+          SafeBlitFramebuffer(x, y, x + 1, y + 1, 0, 0, 1, 1, getFramebufferCopyMask(driver),
+                              eGL_NEAREST);
+
+          int oldStencil = historyIndex->shaderOut.stencil;
+          historyIndex->shaderOut =
+              readShaderOutMS(driver, resources, copyFramebuffer, sampleIndex, 0, 0);
+          historyIndex->shaderOut.stencil = oldStencil;
+        }
+
         if(resources.depthTarget)
           RDCEraseEl(historyIndex->shaderOut.col);
+
+        historyIndex->dualSourceColor.SetInvalid();
+
+        if(IsDualSource(state) && !resources.depthTarget)
+        {
+          GLMarkerRegion shadOutRegion(StringFormat::Fmt(
+              "MSAA Dual Source Shader Out for %u fragment %u", modEvents[i].eventId, j));
+
+          driver->glEnable(eGL_BLEND);
+          driver->glBlendEquation(eGL_FUNC_ADD);
+          driver->glBlendFuncSeparate(eGL_ZERO, eGL_SRC1_COLOR, eGL_ZERO, eGL_SRC1_ALPHA);
+
+          driver->glBindFramebuffer(eGL_DRAW_FRAMEBUFFER, savedDrawFramebuffer);
+
+          driver->glClearColor(1.0, 1.0, 1.0, 1.0);
+          driver->glClear(eGL_COLOR_BUFFER_BIT);
+
+          driver->ReplayLog(modEvents[i].eventId, modEvents[i].eventId, eReplay_OnlyDraw);
+
+          driver->glBindFramebuffer(eGL_DRAW_FRAMEBUFFER, copyFramebuffer.framebufferId);
+
+          SafeBlitFramebuffer(x, y, x + 1, y + 1, 0, 0, 1, 1, getFramebufferCopyMask(driver),
+                              eGL_NEAREST);
+
+          historyIndex->dualSourceColor =
+              readShaderOutMS(driver, resources, copyFramebuffer, sampleIndex, 0, 0);
+          historyIndex->dualSourceColor.depth = -1.0f;
+          historyIndex->dualSourceColor.stencil = -1;
+        }
       }
       historyIndex++;
     }
@@ -2218,7 +2387,14 @@ void QueryPrePostModPerFragment(WrappedOpenGL *driver, GLReplay *replay,
       driver->glFramebufferTexture(eGL_DRAW_FRAMEBUFFER, eGL_DEPTH_STENCIL_ATTACHMENT, forcedDepth,
                                    0);
 
-      driver->glClearDepth(historyIndex->preMod.depth);
+      if(driver->isGLESMode())
+      {
+        driver->glClearDepthf(historyIndex->preMod.depth);
+      }
+      else
+      {
+        driver->glClearDepth(historyIndex->preMod.depth);
+      }
       driver->glClear(eGL_DEPTH_BUFFER_BIT);
     }
 
@@ -2356,8 +2532,6 @@ void QueryPrePostModPerFragment(WrappedOpenGL *driver, GLReplay *replay,
           if(historyIndex + j + 1 < history.end() &&
              (curFragHistoryIndex + 1)->eventId == curFragHistoryIndex->eventId)
             curFragHistoryIndex->postMod.stencil = -2;
-          else
-            curFragHistoryIndex->postMod.stencil = -1;
 
           if(numSamples > 1)
             historyIndex++;
@@ -2403,7 +2577,7 @@ void QueryPrePostModPerFragment(WrappedOpenGL *driver, GLReplay *replay,
             {
               readPixelValues(driver, resources, premodCopyFramebuffer, history,
                               preModLastJ + int(historyIndex - history.begin()), ModType::PreMod,
-                              false, (uint32_t)(j - preModLastJ));
+                              false, (uint32_t)(j - preModLastJ), true);
             }
             preModLastJ = int(j);
           }
@@ -2464,7 +2638,7 @@ void QueryPrePostModPerFragment(WrappedOpenGL *driver, GLReplay *replay,
           {
             readPixelValues(driver, resources, postmodCopyFramebuffer, history,
                             postModLastJ + int(historyIndex - history.begin()), ModType::PostMod,
-                            false, (uint32_t)(j - postModLastJ));
+                            false, (uint32_t)(j - postModLastJ), true);
           }
           postModLastJ = int(j);
         }
@@ -2583,14 +2757,14 @@ void QueryPrePostModPerFragment(WrappedOpenGL *driver, GLReplay *replay,
     {
       readPixelValues(driver, resources, premodCopyFramebuffer, history,
                       preModLastJ + int(historyIndex - history.begin()), ModType::PreMod, false,
-                      numFragments - preModLastJ);
+                      numFragments - preModLastJ, true);
     }
 
     if(numSamples == 1 && postmodCopyFramebuffer.framebufferId != ~0u)
     {
       readPixelValues(driver, resources, postmodCopyFramebuffer, history,
                       postModLastJ + int(historyIndex - history.begin()), ModType::PostMod, false,
-                      numFragments - postModLastJ);
+                      numFragments - postModLastJ, true);
     }
 
     state.ApplyState(driver);
@@ -2720,7 +2894,7 @@ void QueryPrimitiveIdPerFragment(WrappedOpenGL *driver, GLReplay *replay,
             eGL_DEPTH32F_STENCIL8, eGL_DEPTH32F_STENCIL8, eGL_RGBA32F);
         driver->glBindFramebuffer(eGL_DRAW_FRAMEBUFFER, copyFramebuffer.framebufferId);
         driver->glBindFramebuffer(eGL_READ_FRAMEBUFFER, resources.fullPrecisionFrameBuffer);
-        glReadBuffer(eGL_COLOR_ATTACHMENT0);
+        driver->glReadBuffer(eGL_COLOR_ATTACHMENT0);
         SafeBlitFramebuffer(x, y, x + 1, y + 1, 0, 0, 1, 1, getFramebufferCopyMask(driver),
                             eGL_NEAREST);
         CopyMSSample(driver, resources, copyFramebuffer, sampleIndex, 0, 0, primitiveIds);
@@ -2838,7 +3012,8 @@ void CalculateFragmentDepthTests(WrappedOpenGL *driver, GLPixelHistoryResources 
           depthBits = 16;
         }
 
-        history[historyIndex].CheckDepthTestQuantised(depthBits, MakeCompareFunc(depthFunc));
+        if(history[historyIndex].preMod.depth >= 0.0f && history[historyIndex].shaderOut.depth >= 0.0f)
+          history[historyIndex].CheckDepthTestQuantised(depthBits, MakeCompareFunc(depthFunc));
 
         if(HasExt[EXT_depth_bounds_test] && GL.glIsEnabled(eGL_DEPTH_BOUNDS_TEST_EXT))
         {

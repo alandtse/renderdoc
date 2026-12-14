@@ -164,6 +164,7 @@ public:
     CHECK_DEVICE_THREAD();
     if(!m_ResourcesDirty)
     {
+      m_pDriver->GetReplay()->UseReplayContext();
       GLMarkerRegion region("ResetReplay");
       // replay the action to get back to 'normal' state for this event, and mark that we need to
       // replay back to pristine state next time we need to fetch data.
@@ -684,8 +685,6 @@ public:
       return false;
     }
 
-    GLMarkerRegion markerRegion("QueueSampleGather");
-
     GLResource texture = m_pDriver->GetResourceManager()->GetResource(imageDescriptor.resource);
     GLResource bufTexture =
         m_pDriver->GetResourceManager()->GetResource(bufferViewDescriptor.resource);
@@ -779,14 +778,7 @@ public:
       }
     }
 
-    GLint firstMip = 0, numMips = 1;
-    if(texture.name)
-    {
-      GL.glGetTextureParameterivEXT(texture.name, texDetails.curType, eGL_TEXTURE_BASE_LEVEL,
-                                    &firstMip);
-      GL.glGetTextureParameterivEXT(texture.name, texDetails.curType, eGL_TEXTURE_MAX_LEVEL,
-                                    &numMips);
-    }
+    GLint firstMip = imageDescriptor.firstMip, numMips = imageDescriptor.numMips;
 
     // handle query opcodes now
     switch(opcode)
@@ -1155,6 +1147,8 @@ public:
         uniformParams.dynoffset.z = offset.value.s32v[2];
     }
 
+    m_pDriver->GetReplay()->UseReplayContext();
+
     GLuint prog = m_pDriver->GetReplay()->MakeShaderDebugSampleProg(config);
 
     if(prog == 0)
@@ -1165,7 +1159,7 @@ public:
       return false;
     }
 
-    m_pDriver->GetReplay()->UseReplayContext();
+    GLMarkerRegion markerRegion("QueueSampleGather");
 
     GLRenderState rs;
     rs.FetchState(m_pDriver);
@@ -1287,9 +1281,9 @@ public:
 
     RDCASSERTEQUAL(params[0].type, VarType::Float);
 
-    GLMarkerRegion markerRegion("QueueCalculateMathOp");
+    m_pDriver->GetReplay()->UseDebugContext();
 
-    m_pDriver->GetReplay()->UseReplayContext();
+    GLMarkerRegion markerRegion("QueueCalculateMathOp");
 
     GLRenderState rs;
     rs.FetchState(m_pDriver);
@@ -1380,6 +1374,9 @@ public:
   {
     CHECK_DEVICE_THREAD();
 
+    GLuint oldbuf = 0;
+    GL.glGetIntegerv(eGL_COPY_READ_BUFFER_BINDING, (GLint *)&oldbuf);
+
     bytebuf gpuResults;
     gpuResults.resize(m_MathBufferSize + m_SampleBufferSize);
     if(m_MathBuffer)
@@ -1433,6 +1430,8 @@ public:
       }
       gpuSampleGatherOpResults += sampleGatherOpResultByteSize;
     }
+
+    GL.glBindBuffer(eGL_COPY_READ_BUFFER, oldbuf);
 
     return true;
   }
@@ -1723,6 +1722,7 @@ private:
       // before it.
       if(m_ResourcesDirty)
       {
+        m_pDriver->GetReplay()->UseReplayContext();
         GLMarkerRegion region("un-dirtying resources");
         m_pDriver->GetReplay()->ReplayLog(m_EventID, eReplay_WithoutDraw);
         m_ResourcesDirty = false;
@@ -1756,6 +1756,7 @@ private:
       // before it.
       if(m_ResourcesDirty)
       {
+        m_pDriver->GetReplay()->UseReplayContext();
         GLMarkerRegion region("un-dirtying resources");
         m_pDriver->GetReplay()->ReplayLog(m_EventID, eReplay_WithoutDraw);
         m_ResourcesDirty = false;
@@ -4295,12 +4296,16 @@ rdcarray<ShaderDebugState> GLReplay::ContinueDebug(ShaderDebugger *debugger)
   if(!spvDebugger)
     return {};
 
+  m_pDriver->GetReplay()->UseReplayContext();
+
   GLMarkerRegion region("ContinueDebug Simulation Loop");
 
   rdcarray<ShaderDebugState> ret = spvDebugger->ContinueDebug();
 
   GLAPIWrapper *api = (GLAPIWrapper *)spvDebugger->GetAPIWrapper();
   api->ResetReplay();
+
+  m_pDriver->GetReplay()->UseReplayContext();
 
   return ret;
 }

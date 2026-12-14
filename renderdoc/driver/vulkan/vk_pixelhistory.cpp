@@ -68,6 +68,8 @@
  * 1) with a fragment shader that outputs primitive ID only
  * 2) with blending OFF, to get shader output value
  * 3) with blending ON, to get post modification value
+ * 4) if dual-source blending is used, fill the output texture with 1.0 and run the draw with
+ *    a SRC=ZERO <ADD> DST=COL/ALPHA1 to get the shader output color1 value.
  * For each such replay we set the stencil reference to the fragment number and set the
  * stencil compare to equal, so it passes for that particular fragment only.
  *
@@ -141,6 +143,8 @@ enum : uint32_t
   Secondary_MidDraw = 1 << 18,
   Secondary_LastDraw = 1 << 19,
 
+  Blending_DualSource = 1 << 20,
+
   DepthTest_Shift = 29,
   DepthTest_Mask = 0x7U << DepthTest_Shift,
   DepthTest_Always = uint32_t(CompareFunction::AlwaysTrue) << DepthTest_Shift,
@@ -172,6 +176,31 @@ struct HistoryEventFlags
 private:
   std::map<uint32_t, uint32_t> flags;
 };
+
+static bool IsDualSource(VkBlendFactor factor)
+{
+  return factor == VK_BLEND_FACTOR_SRC1_COLOR || factor == VK_BLEND_FACTOR_SRC1_ALPHA ||
+         factor == VK_BLEND_FACTOR_ONE_MINUS_SRC1_COLOR ||
+         factor == VK_BLEND_FACTOR_ONE_MINUS_SRC1_ALPHA;
+}
+
+static bool IsDualSource(const VulkanRenderState &state)
+{
+  // these are filled out from the pipeline on bind if they are not dynamic
+  for(size_t i = 0; i < state.colorBlendEquation.size() && i < state.colorBlendEnable.size(); i++)
+  {
+    if(!state.colorBlendEnable[i])
+      continue;
+
+    const VkColorBlendEquationEXT &eq = state.colorBlendEquation[i];
+
+    if(IsDualSource(eq.srcColorBlendFactor) || IsDualSource(eq.srcAlphaBlendFactor) ||
+       IsDualSource(eq.dstColorBlendFactor) || IsDualSource(eq.dstAlphaBlendFactor))
+      return true;
+  }
+
+  return false;
+}
 
 struct VkCopyPixelParams
 {
@@ -257,6 +286,7 @@ struct PerFragmentInfo
   int32_t primitiveID;
   uint32_t padding[3];
   PixelHistoryValue shaderOut;
+  PixelHistoryValue dualSource;
   PixelHistoryValue postMod;
 };
 
@@ -2036,6 +2066,7 @@ struct VulkanColorAndStencilCallback : public VulkanPixelHistoryCallback
         // ensure the render state sets any dynamic state the pipeline needs
         pipestate.SetDynamicStatesFromPipeline(m_pDriver);
       }
+      VkMarkerRegion::Set("Count no-discard fragments", cmd);
       ReplayDraw(cmd, eid, true);
 
       VkCopyPixelParams params = {};
@@ -2060,6 +2091,7 @@ struct VulkanColorAndStencilCallback : public VulkanPixelHistoryCallback
         // ensure the render state sets any dynamic state the pipeline needs
         pipestate.SetDynamicStatesFromPipeline(m_pDriver);
       }
+      VkMarkerRegion::Set("Count with-discard fragments", cmd);
       ReplayDraw(cmd, eid, true);
 
       CopyImagePixel(cmd, params, storeOffset + offsetof(struct EventInfo, dsWithShaderDiscard));
@@ -2775,6 +2807,9 @@ private:
       }
     }
 
+    if(IsDualSource(pipestate))
+      flags |= Blending_DualSource;
+
     if(fragShader == ResourceId())
       flags |= UnboundFragmentShader;
 
@@ -3184,6 +3219,8 @@ struct VulkanPixelHistoryPerFragmentCallback : VulkanPixelHistoryCallback
     VkPipeline primitiveIdPipe;
     // Turn off blending.
     VkPipeline shaderOutPipe;
+    // Set blending such that we get the dual-source output value
+    VkPipeline dualSourcePipe;
     // Enable blending to get post event values.
     VkPipeline postModPipe;
   };
@@ -3252,8 +3289,9 @@ struct VulkanPixelHistoryPerFragmentCallback : VulkanPixelHistoryCallback
 
     if(!prevState.graphics.shaderObject)
     {
-      pipes = CreatePerFragmentPipelines(curPipeline, newRp, origRpWithDepth, hadDepthAttachment,
-                                         eid, 0, VK_FORMAT_R32G32B32A32_SFLOAT, colorOutputIndex);
+      pipes =
+          CreatePerFragmentPipelines(state, curPipeline, newRp, origRpWithDepth, hadDepthAttachment,
+                                     eid, 0, VK_FORMAT_R32G32B32A32_SFLOAT, colorOutputIndex);
     }
     else
     {
@@ -3262,13 +3300,31 @@ struct VulkanPixelHistoryPerFragmentCallback : VulkanPixelHistoryCallback
       shads = CreatePerFragmentShaders(state, eid, colorOutputIndex);
     }
 
-    VkPipeline pipesIter[2];
-    pipesIter[0] = pipes.primitiveIdPipe;
-    pipesIter[1] = pipes.shaderOutPipe;
+    enum PerFragmentOutputPass
+    {
+      Pass_PrimitiveID,
+      Pass_ShaderOut,
+      Pass_DualSource,
+      Pass_Count,
+    };
 
-    ResourceId shadsIter[2];
-    shadsIter[0] = shads.primitiveIdGSObject;
-    shadsIter[1] = shads.cleanShaderObjects[(uint32_t)ShaderStage::Fragment];
+    VkPipeline pipesIter[Pass_Count] = {
+        pipes.primitiveIdPipe,
+        pipes.shaderOutPipe,
+        pipes.dualSourcePipe,
+    };
+
+    ResourceId shadsIter[Pass_Count] = {
+        shads.primitiveIdGSObject,
+        shads.cleanShaderObjects[(uint32_t)ShaderStage::Fragment],
+        shads.cleanShaderObjects[(uint32_t)ShaderStage::Fragment],
+    };
+
+    const char *passNames[Pass_Count] = {
+        "primitive ID",
+        "shader output",
+        "dual source",
+    };
 
     VkCopyPixelParams colourCopyParams = {};
     colourCopyParams.srcImage = m_CallbackInfo.subImage;
@@ -3315,35 +3371,49 @@ struct VulkanPixelHistoryPerFragmentCallback : VulkanPixelHistoryCallback
     // Get primitive ID and shader output value for each fragment.
     for(uint32_t f = 0; f < numFragmentsInEvent; f++)
     {
-      for(uint32_t i = 0; i < 2; i++)
+      for(uint32_t pass = 0; pass < Pass_Count; pass++)
       {
         uint32_t storeOffset = (fragsProcessed + f) * sizeof(PerFragmentInfo);
-        bool isPrimitiveIDPipe = i == 0;
 
-        VkMarkerRegion region(
-            cmd, StringFormat::Fmt("Getting %s for %u",
-                                   isPrimitiveIDPipe ? "primitive ID" : "shader output", eid));
+        if(pass == Pass_PrimitiveID)
+          storeOffset += offsetof(struct PerFragmentInfo, primitiveID);
+        else if(pass == Pass_ShaderOut)
+          storeOffset += offsetof(struct PerFragmentInfo, shaderOut);
+        else if(pass == Pass_DualSource)
+          storeOffset += offsetof(struct PerFragmentInfo, dualSource);
 
-        if(isPrimitiveIDPipe && !m_pDriver->GetDeviceEnabledFeatures().geometryShader)
+        bool isPrimitiveIDPipe = pass == Pass_PrimitiveID;
+
+        VkMarkerRegion region(cmd, StringFormat::Fmt("Getting %s for %u", passNames[pass], eid));
+
+        if(pass == Pass_PrimitiveID && !m_pDriver->GetDeviceEnabledFeatures().geometryShader)
         {
           // without geometryShader, can't read primitive ID in pixel shader
           VkMarkerRegion::Set("Can't get primitive ID without geometryShader feature", cmd);
 
           ObjDisp(cmd)->CmdFillBuffer(Unwrap(cmd), Unwrap(m_CallbackInfo.dstBuffer), storeOffset,
-                                      16, ~0U);
+                                      sizeof(Vec4f), ~0U);
           continue;
         }
 
-        if(prevState.graphics.shaderObject ? shadsIter[i] == ResourceId()
-                                           : pipesIter[i] == VK_NULL_HANDLE)
+        if(prevState.graphics.shaderObject ? shadsIter[pass] == ResourceId()
+                                           : pipesIter[pass] == VK_NULL_HANDLE)
         {
-          // without one of the pipelines (e.g. if there was a geometry shader in use and we can't
-          // read primitive ID in the fragment shader) we can't continue.
-          // technically we can if the geometry shader outs a primitive ID, but that is unlikely.
-          VkMarkerRegion::Set("Can't get primitive ID with geometry shader in use", cmd);
+          // it's normal for dual source pass to be missing, if no dual source blending was used -
+          // don't warn about this
+          if(pass != Pass_DualSource)
+          {
+            // without one of the pipelines (e.g. if there was a geometry shader in use and we can't
+            // read primitive ID in the fragment shader) we can't continue.
+            // technically we can if the geometry shader outs a primitive ID, but that is unlikely.
+            VkMarkerRegion::Set(
+                StringFormat::Fmt("Can't perform pass %s with geometry shader in use",
+                                  passNames[pass]),
+                cmd);
+          }
 
           ObjDisp(cmd)->CmdFillBuffer(Unwrap(cmd), Unwrap(m_CallbackInfo.dstBuffer), storeOffset,
-                                      16, ~0U);
+                                      sizeof(Vec4f), ~0U);
           continue;
         }
 
@@ -3395,14 +3465,14 @@ struct VulkanPixelHistoryPerFragmentCallback : VulkanPixelHistoryCallback
         // modify bound state
         if(!prevState.graphics.shaderObject)
         {
-          m_pDriver->GetCmdRenderState().graphics.pipeline = GetResID(pipesIter[i]);
+          m_pDriver->GetCmdRenderState().graphics.pipeline = GetResID(pipesIter[pass]);
           // ensure the render state sets any dynamic state the pipeline needs
           m_pDriver->GetCmdRenderState().SetDynamicStatesFromPipeline(m_pDriver);
         }
         else
         {
           // set the fragment shader
-          state.shaderObjects[(uint32_t)ShaderStage::Fragment] = shadsIter[i];
+          state.shaderObjects[(uint32_t)ShaderStage::Fragment] = shadsIter[pass];
 
           // set dynamic state
           if(isPrimitiveIDPipe)
@@ -3426,8 +3496,37 @@ struct VulkanPixelHistoryPerFragmentCallback : VulkanPixelHistoryCallback
           state.dynamicRendering.localRead = {};
         }
 
+        // if using shader objects we need to set the dynamic state as this won't have happened with pipelines
+        if(pass == Pass_DualSource)
+        {
+          state.colorBlendEquation[colorOutputIndex].colorBlendOp = VK_BLEND_OP_ADD;
+          state.colorBlendEquation[colorOutputIndex].alphaBlendOp = VK_BLEND_OP_ADD;
+          state.colorBlendEquation[colorOutputIndex].srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+          state.colorBlendEquation[colorOutputIndex].srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+          state.colorBlendEquation[colorOutputIndex].dstColorBlendFactor = VK_BLEND_FACTOR_SRC1_COLOR;
+          state.colorBlendEquation[colorOutputIndex].dstAlphaBlendFactor = VK_BLEND_FACTOR_SRC1_ALPHA;
+        }
+
         m_pDriver->GetCmdRenderState().BeginRenderPassAndApplyState(
             m_pDriver, cmd, VulkanRenderState::BindGraphics, false);
+
+        // clear colour image to 1.0
+        if(pass == Pass_DualSource)
+        {
+          VkClearAttachment att = {};
+          att.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+          att.clearValue.color.float32[0] = att.clearValue.color.float32[1] =
+              att.clearValue.color.float32[2] = att.clearValue.color.float32[3] = 1.0f;
+          att.colorAttachment = colorOutputIndex;
+          VkClearRect rect = {};
+          rect.rect.offset.x = m_CallbackInfo.x;
+          rect.rect.offset.y = m_CallbackInfo.y;
+          rect.rect.extent.width = 1;
+          rect.rect.extent.height = 1;
+          rect.baseArrayLayer = 0;
+          rect.layerCount = 1;
+          ObjDisp(cmd)->CmdClearAttachments(Unwrap(cmd), 1, &att, 1, &rect);
+        }
 
         // Update stencil reference to the current fragment index, so that we get values
         // for a single fragment only.
@@ -3441,9 +3540,11 @@ struct VulkanPixelHistoryPerFragmentCallback : VulkanPixelHistoryCallback
         // Restore location mapping for the other pipelines.
         state.dynamicRendering.localRead = prevState.dynamicRendering.localRead;
 
+        if(pass == Pass_DualSource)
+          state.colorBlendEquation[colorOutputIndex] = prevState.colorBlendEquation[colorOutputIndex];
+
         if(!isPrimitiveIDPipe)
         {
-          storeOffset += offsetof(struct PerFragmentInfo, shaderOut);
           if(depthEnabled)
           {
             VkCopyPixelParams depthCopyParams = colourCopyParams;
@@ -3613,9 +3714,11 @@ struct VulkanPixelHistoryPerFragmentCallback : VulkanPixelHistoryCallback
   }
   bool PostDraw(uint32_t eid, ActionFlags flags, VkCommandBuffer cmd) { return false; }
   void PostRedraw(uint32_t eid, ActionFlags flags, VkCommandBuffer cmd) {}
+
   // CreatePerFragmentPipelines for getting per fragment information.
-  Pipelines CreatePerFragmentPipelines(ResourceId pipe, VkRenderPass rp, VkRenderPass origRpWithDepth,
-                                       bool hadDepthAttachment, uint32_t eid, uint32_t fragmentIndex,
+  Pipelines CreatePerFragmentPipelines(VulkanRenderState &state, ResourceId pipe, VkRenderPass rp,
+                                       VkRenderPass origRpWithDepth, bool hadDepthAttachment,
+                                       uint32_t eid, uint32_t fragmentIndex,
                                        VkFormat colorOutputFormat, uint32_t colorOutputIndex)
   {
     const VulkanCreationInfo::Pipeline &p = m_pDriver->GetDebugManager()->GetPipelineInfo(pipe);
@@ -3631,12 +3734,11 @@ struct VulkanPixelHistoryPerFragmentCallback : VulkanPixelHistoryCallback
     m_DynamicStates.removeOne(VK_DYNAMIC_STATE_STENCIL_OP);
     m_DynamicStates.removeOne(VK_DYNAMIC_STATE_COLOR_WRITE_ENABLE_EXT);
     m_DynamicStates.removeOne(VK_DYNAMIC_STATE_COLOR_WRITE_MASK_EXT);
-    m_DynamicStates.removeOne(VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT);
-    m_DynamicStates.removeOne(VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT);
-    m_DynamicStates.removeOne(VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE);
-    m_DynamicStates.removeOne(VK_DYNAMIC_STATE_DEPTH_COMPARE_OP);
 
     ApplyDynamicStates(pipeCreateInfo);
+
+    RemoveNextStruct(pipeCreateInfo.pRasterizationState,
+                     VK_STRUCTURE_TYPE_PIPELINE_COLOR_WRITE_CREATE_INFO_EXT);
 
     // if RP is null we need to patch the pipeline rendering info
     if(rp == VK_NULL_HANDLE)
@@ -3706,6 +3808,11 @@ struct VulkanPixelHistoryPerFragmentCallback : VulkanPixelHistoryCallback
     {
       ds->depthTestEnable = VK_FALSE;
       ds->depthBoundsTestEnable = VK_FALSE;
+
+      m_DynamicStates.removeOne(VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE);
+      m_DynamicStates.removeOne(VK_DYNAMIC_STATE_DEPTH_BOUNDS_TEST_ENABLE);
+
+      ApplyDynamicStates(pipeCreateInfo);
     }
 
     // the postmod pipe is used with the renderpass with added depth/stencil
@@ -3752,7 +3859,7 @@ struct VulkanPixelHistoryPerFragmentCallback : VulkanPixelHistoryCallback
 
     for(uint32_t i = 0; i < cbs->attachmentCount; i++)
     {
-      atts[i].blendEnable = 0;
+      atts[i].blendEnable = VK_FALSE;
       atts[i].colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                                VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
     }
@@ -3763,11 +3870,37 @@ struct VulkanPixelHistoryPerFragmentCallback : VulkanPixelHistoryCallback
       ds->depthCompareOp = VK_COMPARE_OP_ALWAYS;
     }
 
+    m_DynamicStates.removeOne(VK_DYNAMIC_STATE_COLOR_BLEND_ENABLE_EXT);
+    m_DynamicStates.removeOne(VK_DYNAMIC_STATE_COLOR_BLEND_EQUATION_EXT);
+    m_DynamicStates.removeOne(VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE);
+    m_DynamicStates.removeOne(VK_DYNAMIC_STATE_DEPTH_COMPARE_OP);
+
+    ApplyDynamicStates(pipeCreateInfo);
+
     vkr = m_pDriver->vkCreateGraphicsPipelines(m_pDriver->GetDev(), VK_NULL_HANDLE, 1,
                                                &pipeCreateInfo, NULL, &pipes.shaderOutPipe);
     CHECK_VKR(m_pDriver, vkr);
 
     m_PipesToDestroy.push_back(pipes.shaderOutPipe);
+
+    if(IsDualSource(state))
+    {
+      atts[colorOutputIndex].blendEnable = VK_TRUE;
+      atts[colorOutputIndex].colorBlendOp = VK_BLEND_OP_ADD;
+      atts[colorOutputIndex].alphaBlendOp = VK_BLEND_OP_ADD;
+      atts[colorOutputIndex].srcColorBlendFactor = VK_BLEND_FACTOR_ZERO;
+      atts[colorOutputIndex].srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
+      atts[colorOutputIndex].dstColorBlendFactor = VK_BLEND_FACTOR_SRC1_COLOR;
+      atts[colorOutputIndex].dstAlphaBlendFactor = VK_BLEND_FACTOR_SRC1_ALPHA;
+
+      vkr = m_pDriver->vkCreateGraphicsPipelines(m_pDriver->GetDev(), VK_NULL_HANDLE, 1,
+                                                 &pipeCreateInfo, NULL, &pipes.dualSourcePipe);
+      CHECK_VKR(m_pDriver, vkr);
+
+      m_PipesToDestroy.push_back(pipes.dualSourcePipe);
+
+      atts[colorOutputIndex].blendEnable = VK_FALSE;
+    }
 
     {
       ds->depthTestEnable = VK_FALSE;
@@ -4726,6 +4859,14 @@ rdcarray<PixelModification> VulkanReplay::PixelHistory(rdcarray<EventUsage> even
         if(flags & UnboundFragmentShader)
           mod.unboundPS = true;
 
+        mod.dualSourceColor.SetInvalid();
+        if(flags & Blending_DualSource)
+        {
+          mod.dualSourceColor.col = PixelValue();
+          mod.dualSourceColor.depth = -1.0f;
+          mod.dualSourceColor.stencil = -1;
+        }
+
         UpdateTestsFailed(tfCb, eventId, flags, mod);
       }
       history.push_back(mod);
@@ -4763,6 +4904,7 @@ rdcarray<PixelModification> VulkanReplay::PixelHistory(rdcarray<EventUsage> even
       mod.preMod.SetInvalid();
       mod.postMod.SetInvalid();
       mod.shaderOut.SetInvalid();
+      mod.dualSourceColor.SetInvalid();
       mod.primitiveID = ~0U;
       h++;
       continue;
@@ -4809,8 +4951,11 @@ rdcarray<PixelModification> VulkanReplay::PixelHistory(rdcarray<EventUsage> even
 
     int32_t frags = int32_t(ei.dsWithoutShaderDiscard[4]);
     int32_t fragsClipped = int32_t(ei.dsWithShaderDiscard[4]);
-    bool someFragsClipped = (fragsClipped < frags);
-    mod.primitiveID = someFragsClipped;
+    if(fragsClipped < frags)
+      mod.primitiveID = fragsClipped;
+    else
+      mod.primitiveID = 0;
+
     // Draws in secondary command buffers will fail this check,
     // so nothing else needs to be checked in the callback itself.
     if(frags > 0)
@@ -4828,11 +4973,13 @@ rdcarray<PixelModification> VulkanReplay::PixelHistory(rdcarray<EventUsage> even
       {
         mod.postMod.SetInvalid();
         mod.shaderOut.SetInvalid();
+        mod.dualSourceColor.SetInvalid();
       }
       if(eventFlags.Get(eid) & Secondary_LastDraw)
       {
         mod.preMod.SetInvalid();
         mod.shaderOut.SetInvalid();
+        mod.dualSourceColor.SetInvalid();
       }
       if(eventFlags.Get(eid) & Secondary_MidDraw)
         mod.primitiveID = ~0U;
@@ -4849,10 +4996,12 @@ rdcarray<PixelModification> VulkanReplay::PixelHistory(rdcarray<EventUsage> even
     for(int32_t f = 0; f < frags; f++)
       history[h + f].fragIndex = f;
     h += RDCMAX(1, frags);
-    RDCDEBUG(
-        "PixelHistory event id: %u, fixed shader stencilValue = %u, original shader stencilValue = "
-        "%u",
+
+    rdcstr info = StringFormat::Fmt(
+        "PixelHistory event id: %u, no discard stencilValue = %u, with discard stencilValue = %u",
         eid, ei.dsWithoutShaderDiscard[4], ei.dsWithShaderDiscard[4]);
+    VkMarkerRegion::Set(info);
+    RDCDEBUG("%s", info.c_str());
   }
   m_pDriver->vkUnmapMemory(dev, resources.bufferMemory);
 
@@ -4896,6 +5045,7 @@ rdcarray<PixelModification> VulkanReplay::PixelHistory(rdcarray<EventUsage> even
     // fragments. For these primitives we are going to perform an occlusion
     // query to see if a primitive was discarded.
     std::map<uint32_t, rdcarray<int32_t>> discardedPrimsEvents;
+    std::map<uint32_t, uint32_t> fragsClipped;
     uint32_t primitivesToCheck = 0;
     for(size_t h = 0; h < history.size(); h++)
     {
@@ -4903,11 +5053,23 @@ rdcarray<PixelModification> VulkanReplay::PixelHistory(rdcarray<EventUsage> even
       if(eventsWithFrags.find(eid) == eventsWithFrags.end())
         continue;
       uint32_t f = history[h].fragIndex;
-      bool someFragsClipped = (history[h].primitiveID == 1);
+      fragsClipped[eid] = history[h].primitiveID;
+      bool someFragsClipped = (history[h].primitiveID >= 1);
       int32_t primId = bp[perFragmentCB.GetEventOffset(eid) + f].primitiveID;
       history[h].primitiveID = primId;
       if(someFragsClipped)
       {
+        // in scenarios with multiple fragments with some discarding, both the primitive IDs for
+        // all fragments (discarding and non-discarding) as well as shader outs are all fetched at
+        // once. Because we use stencil counting to fetch (potentially discarded) shader outs we
+        // will just get all the non-discarded shader outs in the first N fragments without
+        // knowing which is which.
+        //
+        // we could leave the primitive IDs and then below in DiscardedFragmentsCallback try to
+        // reorder once we know which primitives discarded and which didn't, and assign the first
+        // N successful fragments, but for now we drop the primitive ID information
+        history[h].primitiveID = ~0U;
+
         discardedPrimsEvents[eid].push_back(primId);
         primitivesToCheck++;
       }
@@ -4933,8 +5095,29 @@ rdcarray<PixelModification> VulkanReplay::PixelHistory(rdcarray<EventUsage> even
         ObjDisp(dev)->DestroyQueryPool(Unwrap(dev), occlPool, NULL);
 
         for(size_t h = 0; h < history.size(); h++)
+        {
+          // if we dropped the primitive IDs we don't know which individual fragments discarded.
+          // We've already removed any primitive ID information so to stay consistent since we know
+          // how many total fragments discarded and how many didn't, we keep the shader out & tex
+          // after for the first N successful fragments, and explicily mark the last M as discarded.
+          // This loses ordering information but maintains accuracy about relative numbers.
+          if(history[h].primitiveID == ~0U)
+          {
+            const uint32_t eid = history[h].eventId;
+            if(eventsWithFrags.find(eid) != eventsWithFrags.end() &&
+               history[h].fragIndex >= fragsClipped[eid])
+            {
+              if(history[h].Passed())
+              {
+                history[h].shaderDiscarded = true;
+              }
+            }
+            continue;
+          }
+
           history[h].shaderDiscarded =
               discardedCb.PrimitiveDiscarded(history[h].eventId, history[h].primitiveID);
+        }
       }
     }
     else
@@ -4967,6 +5150,7 @@ rdcarray<PixelModification> VulkanReplay::PixelHistory(rdcarray<EventUsage> even
           // Copy previous post-mod value if its not the first event
           if(h > 0)
           {
+            history[h].preMod = history[h - 1].postMod;
             history[h].postMod.col = history[h - 1].postMod.col;
             history[h].postMod.depth = history[h - 1].postMod.depth;
             if(cb.GetDepthFormat(eid) == VK_FORMAT_UNDEFINED)
@@ -4984,6 +5168,13 @@ rdcarray<PixelModification> VulkanReplay::PixelHistory(rdcarray<EventUsage> even
           // Zero out elements the shader didn't write to.
           for(int i = fmt.compCount; i < 4; i++)
             history[h].shaderOut.col.floatValue[i] = 0.0f;
+
+          if(history[h].dualSourceColor.IsValid())
+          {
+            FillInColor(shaderOutFormat, bp[offset].dualSource, history[h].dualSourceColor);
+            for(int i = fmt.compCount; i < 4; i++)
+              history[h].shaderOut.col.floatValue[i] = 0.0f;
+          }
         }
         else
         {

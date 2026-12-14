@@ -564,10 +564,12 @@ bool WrappedVulkan::PatchIndirectDraw(size_t drawIndex, uint32_t paramStride,
     if(drawIdx)
       drawIdx->data.basic.u = drawIndex;
 
-    SDObject *offset = chunk->FindChild("offset");
+    SDObject *offsetOrAddress = chunk->FindChild("offset");
+    if(!offsetOrAddress)
+      offsetOrAddress = chunk->FindChild("address");
 
-    if(offset)
-      offset->data.basic.u += drawIndex * paramStride;
+    if(offsetOrAddress)
+      offsetOrAddress->data.basic.u += drawIndex * paramStride;
 
     SDObject *command = chunk->FindChild("command");
 
@@ -639,8 +641,10 @@ SDObject *WrappedVulkan::InsertEventNodes(BakedCmdBufferInfo &cmdBufInfo)
         args = &unknown;
       }
 
+      rdcstr name = GetStructuredFile()->chunks[n.event.chunkIndex]->name;
+
       n.action.customName =
-          StringFormat::Fmt("vkCmdDispatchIndirect(<%u, %u, %u>)", args->x, args->y, args->z);
+          StringFormat::Fmt("%s(<%u, %u, %u>)", name.c_str(), args->x, args->y, args->z);
       n.action.dispatchDimension[0] = args->x;
       n.action.dispatchDimension[1] = args->y;
       n.action.dispatchDimension[2] = args->z;
@@ -1320,7 +1324,7 @@ bool WrappedVulkan::Serialise_vkQueueSubmit(SerialiserType &ser, VkQueue queue, 
 
     // add an action use for this submission, to tally up with any debug messages that come from it
     if(IsLoading(m_State))
-      m_LoadingEventNode.addActionUse = true;
+      GetLoadingEventNode().addActionUse = true;
 
     rdcarray<VkCommandBufferSubmitInfo> cmds;
 
@@ -1549,13 +1553,18 @@ bool WrappedVulkan::Serialise_vkQueueSubmit2(SerialiserType &ser, VkQueue queue,
 
     // add an action use for this submission, to tally up with any debug messages that come from it
     if(IsLoading(m_State))
-      m_LoadingEventNode.addActionUse = true;
+      GetLoadingEventNode().addActionUse = true;
 
     for(uint32_t sub = 0; sub < submitCount; sub++)
     {
       rdcstr basename = StringFormat::Fmt("vkQueueSubmit2(%u)", pSubmits[sub].commandBufferInfoCount);
 
-      ReplayQueueSubmit(queue, pSubmits[sub], basename);
+      VkSubmitInfo2 submitInfo = pSubmits[sub];
+      submitInfo.waitSemaphoreInfoCount = 0;
+      submitInfo.pWaitSemaphoreInfos = NULL;
+      submitInfo.signalSemaphoreInfoCount = 0;
+      submitInfo.pSignalSemaphoreInfos = NULL;
+      ReplayQueueSubmit(queue, submitInfo, basename);
     }
     if(submitCount == 0)
     {

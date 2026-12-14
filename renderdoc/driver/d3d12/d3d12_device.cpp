@@ -2268,7 +2268,7 @@ bool WrappedID3D12Device::Serialise_MapDataWrite(SerialiserType &ser, ID3D12Reso
 
     if(IsLoading(m_State))
     {
-      cmd.AddCPUUsage(GetResID(Resource), ResourceUsage::CPUWrite);
+      cmd.AddEventResourceUsage(GetResID(Resource), ResourceUsage::CPUWrite);
 
       // when CPU uploading we just save the range (wouldn't be necessary if the range was
       // serialised before the blob)
@@ -2443,7 +2443,7 @@ bool WrappedID3D12Device::Serialise_WriteToSubresource(SerialiserType &ser, ID3D
     D3D12CommandData &cmd = *m_Queue->GetCommandData();
 
     if(IsLoading(m_State))
-      cmd.AddCPUUsage(GetResID(Resource), ResourceUsage::CPUWrite);
+      cmd.AddEventResourceUsage(GetResID(Resource), ResourceUsage::CPUWrite);
 
     ResourceId id = GetResID(Resource);
     if(m_UploadResourceIds.find(id) != m_UploadResourceIds.end())
@@ -3079,7 +3079,6 @@ bool WrappedID3D12Device::EndFrameCapture(DeviceOwnedWindow devWnd)
   for(auto it = maps.begin(); it != maps.end(); ++it)
     GetWrapped(it->res)->FreeShadow();
 
-  const uint32_t maxSize = 2048;
   RenderDoc::FramePixels fp;
 
   // gather backbuffer screenshot
@@ -3159,9 +3158,8 @@ bool WrappedID3D12Device::EndFrameCapture(DeviceOwnedWindow devWnd)
 
       if(SUCCEEDED(hr) && data)
       {
-        fp.len = (uint32_t)bufDesc.Width;
-        fp.data = new uint8_t[fp.len];
-        memcpy(fp.data, data, fp.len);
+        fp.pixels.resize((size_t)bufDesc.Width);
+        memcpy(fp.pixels.data(), data, fp.pixels.size());
 
         ResourceFormat fmt = MakeResourceFormat(desc.Format);
         fp.width = (uint32_t)desc.Width;
@@ -3170,7 +3168,6 @@ bool WrappedID3D12Device::EndFrameCapture(DeviceOwnedWindow devWnd)
         fp.stride = fmt.compByteWidth * fmt.compCount;
         fp.bpc = fmt.compByteWidth;
         fp.bgra = fmt.BGRAOrder();
-        fp.max_width = maxSize;
         fp.pitch_requirement = 8;
         switch(fmt.type)
         {
@@ -5823,6 +5820,7 @@ void WrappedID3D12Device::ReplayLog(uint32_t startEventID, uint32_t endEventID,
 
   {
     D3D12CommandData &cmd = *m_Queue->GetCommandData();
+    cmd.m_Loading = false;
 
     if(!partial)
     {

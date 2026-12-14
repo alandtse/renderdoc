@@ -405,7 +405,10 @@ void PythonContext::GenerateStubs(const rdcarray<rdcstr> &extraPaths)
     PyObject *retval = PyObject_CallObject(gen, args);
 
     if(!retval)
+    {
       qCritical() << "Didn't generate renderdoc stubs";
+      HandleException(NULL);
+    }
 
     Py_XDECREF(retval);
     Py_XDECREF(args);
@@ -415,7 +418,10 @@ void PythonContext::GenerateStubs(const rdcarray<rdcstr> &extraPaths)
     retval = PyObject_CallObject(gen, args);
 
     if(!retval)
+    {
       qCritical() << "Didn't generate qrenderdoc stubs";
+      HandleException(NULL);
+    }
 
     Py_XDECREF(retval);
     Py_XDECREF(args);
@@ -1428,25 +1434,26 @@ QString PythonContext::LoadExtension(ICaptureContext &ctx, const rdcstr &extensi
 
     if(!valueStr.isEmpty())
     {
-      qCritical("Error importing extension module '%s'. %s: %s", extension.c_str(),
-                typeStr.toUtf8().data(), valueStr.toUtf8().data());
-      ret +=
+      QString errorStr;
+
+      errorStr +=
           tr("Error importing extension module '%1'. %2: %3\n\n").arg(extension).arg(typeStr).arg(valueStr);
 
       if(!frames.isEmpty())
       {
-        qCritical() << "Traceback (most recent call last):";
-        ret += tr("Traceback (most recent call last):\n");
+        errorStr += tr("Traceback (most recent call last):\n");
         for(const QString &f : frames)
         {
           QStringList lines = f.split(QLatin1Char('\n'));
           for(const QString &line : lines)
           {
-            qCritical("  %s", line.toUtf8().data());
-            ret += line + lit("\n");
+            errorStr += lit("  %1\n").arg(line);
           }
         }
       }
+
+      qCritical("%s", errorStr.toUtf8().data());
+      ret += errorStr;
     }
 
     if(!ret.isEmpty())
@@ -1760,14 +1767,16 @@ QWidget *PythonContext::QWidgetFromPy(PyObject *widget)
 
 void PythonContext::reflectSource(QString src)
 {
-  if(!m_Reflector)
+  if(m_DeferredInit == 0)
   {
     for(int i = 0; i < 50 && m_DeferredInit == 0; i++)
       QThread::msleep(20);
-    m_DeferredInit = 1;
 
     if(!m_Reflector)
+    {
+      m_DeferredInit = 1;
       return;
+    }
   }
 
   PyGILState_STATE gil = PyGILState_Ensure();
@@ -1792,15 +1801,16 @@ void PythonContext::reflectSource(QString src)
 void PythonContext::makeHelpContext()
 {
   // expand out members of renderdoc and qrenderdoc using the stubs
-  if(!m_StubRD || !m_StubQRD)
+  if(m_DeferredInit == 0)
   {
     for(int i = 0; i < 50 && m_DeferredInit == 0; i++)
       QThread::msleep(20);
 
-    m_DeferredInit = 1;
-
     if(!m_StubRD || !m_StubQRD)
+    {
+      m_DeferredInit = 1;
       return;
+    }
   }
 
   PyGILState_STATE gil = PyGILState_Ensure();

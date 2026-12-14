@@ -650,9 +650,22 @@ void WrappedID3D12PipelineState::ShaderEntry::ReloadShaderDebugInformation()
 
 void WrappedID3D12PipelineState::ShaderEntry::Reload()
 {
+  bool wasBuilt = m_Built;
   m_Built = false;
   *m_Details = ShaderReflection();
-  SAFE_DELETE(m_DXBCFile);
+
+  if(m_DXBCFile)
+  {
+    // recreate the DXBC file, this will pull any old debug info over
+    m_DXBCFile = new DXBC::DXBCContainer(m_DXBCFile, rdcstr());
+    m_DXBCFile->SetShaderExts(GraphicsAPI::D3D12, m_ShaderExtSlot, m_ShaderExtSpace);
+  }
+
+  if(wasBuilt)
+  {
+    BuildReflection();
+    m_Built = true;
+  }
 }
 
 rdcpair<uint32_t, uint32_t> FindMatchingRootParameter(const D3D12RootSignature &sig,
@@ -994,8 +1007,7 @@ void D3D12ShaderExportDatabase::PopulateDatabase(size_t NumSubobjects,
           RDCERR("Falling back to expensive container-based enumeration of entry points");
 
           DXBC::DXBCContainer container(
-              bytebuf((byte *)dxil->DXILLibrary.pShaderBytecode, dxil->DXILLibrary.BytecodeLength),
-              rdcstr(), GraphicsAPI::D3D12, ~0U, ~0U);
+              bytebuf((byte *)dxil->DXILLibrary.pShaderBytecode, dxil->DXILLibrary.BytecodeLength));
 
           entries = container.GetEntryPoints();
         }
@@ -1774,7 +1786,8 @@ void WrappedID3D12QueryHeap::ResolveValidQueryData(ID3D12GraphicsCommandList *li
     // doesn't matter if the query is valid or not we will still need to resolve it
     UINT start = i;
 
-    for(; i < m_Valid.size(); i++)
+    // no need to check against m_Valid.size(), user is expected to provide StartIndex + NumQueries <= m_Valid.size()
+    for(; i < end; i++)
       if(m_Valid[i] != m_Valid[start])
         break;
 

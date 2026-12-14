@@ -1941,15 +1941,12 @@ bool WrappedVulkan::Serialise_vkCopyImageToImage(SerialiserType &ser, VkDevice d
       VulkanEventNode &eventNode = GetLastEventNode();
       if(CopyImageToImageInfo.srcImage == CopyImageToImageInfo.dstImage)
       {
-        eventNode.resourceUsage.push_back(
-            make_rdcpair(GetResID(CopyImageToImageInfo.srcImage), ResourceUsage::Copy));
+        eventNode.AddResourceUsage(GetResID(CopyImageToImageInfo.srcImage), ResourceUsage::Copy);
       }
       else
       {
-        eventNode.resourceUsage.push_back(
-            make_rdcpair(GetResID(CopyImageToImageInfo.srcImage), ResourceUsage::CopySrc));
-        eventNode.resourceUsage.push_back(
-            make_rdcpair(GetResID(CopyImageToImageInfo.dstImage), ResourceUsage::CopyDst));
+        eventNode.AddResourceUsage(GetResID(CopyImageToImageInfo.srcImage), ResourceUsage::CopySrc);
+        eventNode.AddResourceUsage(GetResID(CopyImageToImageInfo.dstImage), ResourceUsage::CopyDst);
       }
     }
   }
@@ -2030,7 +2027,7 @@ bool WrappedVulkan::Serialise_vkCopyImageToMemory(SerialiserType &ser, VkDevice 
       AddAction(action);
 
       VulkanEventNode &eventNode = GetLastEventNode();
-      eventNode.resourceUsage.push_back(make_rdcpair(GetResID(srcImage), ResourceUsage::CopySrc));
+      eventNode.AddResourceUsage(GetResID(srcImage), ResourceUsage::CopySrc);
     }
   }
 
@@ -2115,7 +2112,7 @@ bool WrappedVulkan::Serialise_vkCopyMemoryToImage(SerialiserType &ser, VkDevice 
       AddAction(action);
 
       VulkanEventNode &eventNode = GetLastEventNode();
-      eventNode.resourceUsage.push_back(make_rdcpair(GetResID(dstImage), ResourceUsage::CopyDst));
+      eventNode.AddResourceUsage(GetResID(dstImage), ResourceUsage::CopyDst);
     }
   }
 
@@ -2994,7 +2991,8 @@ VkResult WrappedVulkan::vkDebugMarkerSetObjectNameEXT(VkDevice device,
     if(ObjDisp(device)->DebugMarkerSetObjectNameEXT)
       ObjDisp(device)->DebugMarkerSetObjectNameEXT(Unwrap(device), &unwrapped);
 
-    if(data.record)
+    VkResourceRecord *record = data.record;
+    if(record)
     {
       CACHE_THREAD_SERIALISER();
 
@@ -3003,23 +3001,28 @@ VkResult WrappedVulkan::vkDebugMarkerSetObjectNameEXT(VkDevice device,
 
       Chunk *chunk = scope.Get();
 
-      data.record->LockChunks();
-      while(data.record->HasChunks())
+      // command buffer records clear their chunks in vkBeginCommandBuffer, so store the name in the
+      // persistent alloc record so we don't lose it
+      if(record->resType == eResCommandBuffer)
+        record = record->cmdInfo->allocRecord;
+
+      record->LockChunks();
+      while(record->HasChunks())
       {
-        Chunk *end = data.record->GetLastChunk();
+        Chunk *end = record->GetLastChunk();
 
         if(end->GetChunkType<VulkanChunk>() == VulkanChunk::vkDebugMarkerSetObjectNameEXT)
         {
           end->Delete();
-          data.record->PopChunk();
+          record->PopChunk();
           continue;
         }
 
         break;
       }
-      data.record->UnlockChunks();
+      record->UnlockChunks();
 
-      data.record->AddChunk(chunk);
+      record->AddChunk(chunk);
     }
   }
 
@@ -3132,7 +3135,8 @@ VkResult WrappedVulkan::vkSetDebugUtilsObjectNameEXT(VkDevice device,
     if(ObjDisp(device)->SetDebugUtilsObjectNameEXT)
       ObjDisp(device)->SetDebugUtilsObjectNameEXT(Unwrap(device), &unwrapped);
 
-    if(data.record)
+    VkResourceRecord *record = data.record;
+    if(record)
     {
       CACHE_THREAD_SERIALISER();
 
@@ -3141,23 +3145,28 @@ VkResult WrappedVulkan::vkSetDebugUtilsObjectNameEXT(VkDevice device,
 
       Chunk *chunk = scope.Get();
 
-      data.record->LockChunks();
-      while(data.record->HasChunks())
+      // command buffer records clear their chunks in vkBeginCommandBuffer, so store the name in the
+      // persistent alloc record so we don't lose it
+      if(record->resType == eResCommandBuffer)
+        record = record->cmdInfo->allocRecord;
+
+      record->LockChunks();
+      while(record->HasChunks())
       {
-        Chunk *end = data.record->GetLastChunk();
+        Chunk *end = record->GetLastChunk();
 
         if(end->GetChunkType<VulkanChunk>() == VulkanChunk::vkSetDebugUtilsObjectNameEXT)
         {
           end->Delete();
-          data.record->PopChunk();
+          record->PopChunk();
           continue;
         }
 
         break;
       }
-      data.record->UnlockChunks();
+      record->UnlockChunks();
 
-      data.record->AddChunk(chunk);
+      record->AddChunk(chunk);
     }
   }
 

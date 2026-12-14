@@ -1835,8 +1835,8 @@ ID3DBlob *D3D12Replay::CompileShaderDebugFetcher(const DXBC::DXBCContainer *dxbc
   UINT flags = D3DCOMPILE_WARNINGS_ARE_ERRORS;
   if(dxbc->GetDXBCByteCode())
   {
-    if(m_pDevice->GetShaderCache()->GetShaderBlob(hlsl.c_str(), "ExtractInputs", flags, {},
-                                                  "ps_5_1", &psBlob) != "")
+    if(m_pDevice->GetShaderCache()->GetShaderBlob(hlsl, "ExtractInputs", flags, {}, "ps_5_1",
+                                                  &psBlob) != "")
     {
       RDCERR("Failed to create shader to extract inputs");
       SAFE_RELEASE(psBlob);
@@ -1868,7 +1868,7 @@ ID3DBlob *D3D12Replay::CompileShaderDebugFetcher(const DXBC::DXBCContainer *dxbc
     if(shaderFlags & DXBC::GlobalShaderFlags::NativeLowPrecision)
       compileFlags.flags.push_back({"@compile_option", "-enable-16bit-types"});
 
-    if(m_pDevice->GetShaderCache()->GetShaderBlob(hlsl.c_str(), "ExtractInputs", compileFlags, {},
+    if(m_pDevice->GetShaderCache()->GetShaderBlob(hlsl, "ExtractInputs", compileFlags, {},
                                                   profile.c_str(), &psBlob) != "")
     {
       RDCERR("Failed to create shader to extract inputs");
@@ -2071,6 +2071,9 @@ ShaderDebugTrace *D3D12Replay::DebugVertex(uint32_t eventId, uint32_t vertid, ui
     RDCERR("Vertex shader is not debuggable");
     return new ShaderDebugTrace;
   }
+
+  if(dxbc->GetDXILByteCode())
+    vs->GetWriteableDXBC()->GetDXILByteCode()->ProcessDXIL(dxbc->GetReflection());
 
   vs->GetWriteableDXBC()->GetDisassembly(false);
 
@@ -2992,6 +2995,9 @@ ShaderDebugTrace *D3D12Replay::DebugPixel(uint32_t eventId, uint32_t x, uint32_t
     return new ShaderDebugTrace;
   }
 
+  if(dxbc->GetDXILByteCode())
+    ps->GetWriteableDXBC()->GetDXILByteCode()->ProcessDXIL(dxbc->GetReflection());
+
   ps->GetWriteableDXBC()->GetDisassembly(false);
 
   ShaderDebugTrace *ret = NULL;
@@ -3583,6 +3589,9 @@ ShaderDebugTrace *D3D12Replay::DebugThread(uint32_t eventId,
     RDCERR("Compute shader is not debuggable");
     return new ShaderDebugTrace;
   }
+
+  if(dxbc->GetDXILByteCode())
+    cs->GetWriteableDXBC()->GetDXILByteCode()->ProcessDXIL(dxbc->GetReflection());
 
   cs->GetWriteableDXBC()->GetDisassembly(false);
 

@@ -824,8 +824,7 @@ bool WrappedOpenGL::Serialise_glGenerateTextureMipmapEXT(SerialiserType &ser, GL
 
       AddAction(action);
 
-      m_ResourceUses[GetResourceManager()->GetResID(texture)].push_back(
-          EventUsage(m_CurEventID, ResourceUsage::GenMips));
+      AddEventResourceUsage(GetResourceManager()->GetResID(texture), ResourceUsage::GenMips);
     }
 
     AddResourceInitChunk(texture);
@@ -1028,8 +1027,7 @@ bool WrappedOpenGL::Serialise_glInvalidateTexImage(SerialiserType &ser, GLuint t
 
       AddAction(action);
 
-      m_ResourceUses[GetResourceManager()->GetResID(texture)].push_back(
-          EventUsage(m_CurEventID, ResourceUsage::Discard));
+      AddEventResourceUsage(GetResourceManager()->GetResID(texture), ResourceUsage::Discard);
     }
   }
 
@@ -1179,8 +1177,7 @@ bool WrappedOpenGL::Serialise_glInvalidateTexSubImage(SerialiserType &ser, GLuin
 
       AddAction(action);
 
-      m_ResourceUses[GetResourceManager()->GetResID(texture)].push_back(
-          EventUsage(m_CurEventID, ResourceUsage::Discard));
+      AddEventResourceUsage(GetResourceManager()->GetResID(texture), ResourceUsage::Discard);
     }
   }
 
@@ -1286,12 +1283,12 @@ bool WrappedOpenGL::Serialise_glCopyImageSubData(SerialiserType &ser, GLuint src
 
       if(srcid == dstid)
       {
-        m_ResourceUses[srcid].push_back(EventUsage(m_CurEventID, ResourceUsage::Copy));
+        AddEventResourceUsage(srcid, ResourceUsage::Copy);
       }
       else
       {
-        m_ResourceUses[srcid].push_back(EventUsage(m_CurEventID, ResourceUsage::CopySrc));
-        m_ResourceUses[dstid].push_back(EventUsage(m_CurEventID, ResourceUsage::CopyDst));
+        AddEventResourceUsage(srcid, ResourceUsage::CopySrc);
+        AddEventResourceUsage(dstid, ResourceUsage::CopyDst);
       }
     }
   }
@@ -2787,9 +2784,8 @@ bool WrappedOpenGL::Serialise_glTextureImage1DEXT(SerialiserType &ser, GLuint te
     if(pixels)
       unpack.Apply(false);
 
-    if(IsLoading(m_State) && m_CurEventID > 0)
-      m_ResourceUses[GetResourceManager()->GetResID(texture)].push_back(
-          EventUsage(m_CurEventID, ResourceUsage::CPUWrite));
+    if(IsAddingEvents())
+      AddEventResourceUsage(GetResourceManager()->GetResID(texture), ResourceUsage::CPUWrite);
 
     AddResourceInitChunk(texture);
   }
@@ -3059,9 +3055,8 @@ bool WrappedOpenGL::Serialise_glTextureImage2DEXT(SerialiserType &ser, GLuint te
     if(pixels)
       unpack.Apply(false);
 
-    if(IsLoading(m_State) && m_CurEventID > 0)
-      m_ResourceUses[GetResourceManager()->GetResID(texture)].push_back(
-          EventUsage(m_CurEventID, ResourceUsage::CPUWrite));
+    if(IsAddingEvents())
+      AddEventResourceUsage(GetResourceManager()->GetResID(texture), ResourceUsage::CPUWrite);
 
     AddResourceInitChunk(texture);
   }
@@ -3314,9 +3309,8 @@ bool WrappedOpenGL::Serialise_glTextureImage3DEXT(SerialiserType &ser, GLuint te
     if(pixels)
       unpack.Apply(false);
 
-    if(IsLoading(m_State) && m_CurEventID > 0)
-      m_ResourceUses[GetResourceManager()->GetResID(texture)].push_back(
-          EventUsage(m_CurEventID, ResourceUsage::CPUWrite));
+    if(IsAddingEvents())
+      AddEventResourceUsage(GetResourceManager()->GetResID(texture), ResourceUsage::CPUWrite);
 
     AddResourceInitChunk(texture);
   }
@@ -3573,9 +3567,8 @@ bool WrappedOpenGL::Serialise_glCompressedTextureImage1DEXT(SerialiserType &ser,
     if(pixels)
       unpack.Apply(false);
 
-    if(IsLoading(m_State) && m_CurEventID > 0)
-      m_ResourceUses[GetResourceManager()->GetResID(texture)].push_back(
-          EventUsage(m_CurEventID, ResourceUsage::CPUWrite));
+    if(IsAddingEvents())
+      AddEventResourceUsage(GetResourceManager()->GetResID(texture), ResourceUsage::CPUWrite);
 
     AddResourceInitChunk(texture);
   }
@@ -3977,9 +3970,8 @@ bool WrappedOpenGL::Serialise_glCompressedTextureImage2DEXT(SerialiserType &ser,
     if(pixels)
       unpack.Apply(false);
 
-    if(IsLoading(m_State) && m_CurEventID > 0)
-      m_ResourceUses[GetResourceManager()->GetResID(texture)].push_back(
-          EventUsage(m_CurEventID, ResourceUsage::CPUWrite));
+    if(IsAddingEvents())
+      AddEventResourceUsage(GetResourceManager()->GetResID(texture), ResourceUsage::CPUWrite);
 
     AddResourceInitChunk(texture);
   }
@@ -4237,9 +4229,8 @@ bool WrappedOpenGL::Serialise_glCompressedTextureImage3DEXT(SerialiserType &ser,
     if(pixels)
       unpack.Apply(false);
 
-    if(IsLoading(m_State) && m_CurEventID > 0)
-      m_ResourceUses[GetResourceManager()->GetResID(texture)].push_back(
-          EventUsage(m_CurEventID, ResourceUsage::CPUWrite));
+    if(IsAddingEvents())
+      AddEventResourceUsage(GetResourceManager()->GetResID(texture), ResourceUsage::CPUWrite);
 
     AddResourceInitChunk(texture);
   }
@@ -4438,9 +4429,8 @@ bool WrappedOpenGL::Serialise_glCopyTextureImage1DEXT(SerialiserType &ser, GLuin
 
     GL.glCopyTextureImage1DEXT(texture.name, target, level, internalformat, x, y, width, border);
 
-    if(IsLoading(m_State) && m_CurEventID > 0)
-      m_ResourceUses[GetResourceManager()->GetResID(texture)].push_back(
-          EventUsage(m_CurEventID, ResourceUsage::CopyDst));
+    if(IsAddingEvents())
+      AddEventResourceUsage(GetResourceManager()->GetResID(texture), ResourceUsage::CopyDst);
 
     AddResourceInitChunk(texture);
   }
@@ -4602,9 +4592,8 @@ bool WrappedOpenGL::Serialise_glCopyTextureImage2DEXT(SerialiserType &ser, GLuin
     GL.glCopyTextureImage2DEXT(texture.name, target, level, internalformat, x, y, width, height,
                                border);
 
-    if(IsLoading(m_State) && m_CurEventID > 0)
-      m_ResourceUses[GetResourceManager()->GetResID(texture)].push_back(
-          EventUsage(m_CurEventID, ResourceUsage::CopyDst));
+    if(IsAddingEvents())
+      AddEventResourceUsage(GetResourceManager()->GetResID(texture), ResourceUsage::CopyDst);
 
     AddResourceInitChunk(texture);
   }
@@ -5596,9 +5585,8 @@ bool WrappedOpenGL::Serialise_glTextureSubImage1DEXT(SerialiserType &ser, GLuint
       FreeAlignedBuffer((byte *)pixels);
     }
 
-    if(IsLoading(m_State) && m_CurEventID > 0)
-      m_ResourceUses[GetResourceManager()->GetResID(texture)].push_back(
-          EventUsage(m_CurEventID, ResourceUsage::CPUWrite));
+    if(IsAddingEvents())
+      AddEventResourceUsage(GetResourceManager()->GetResID(texture), ResourceUsage::CPUWrite);
 
     AddResourceInitChunk(texture);
   }
@@ -5829,9 +5817,8 @@ bool WrappedOpenGL::Serialise_glTextureSubImage2DEXT(SerialiserType &ser, GLuint
       FreeAlignedBuffer((byte *)pixels);
     }
 
-    if(IsLoading(m_State) && m_CurEventID > 0)
-      m_ResourceUses[GetResourceManager()->GetResID(texture)].push_back(
-          EventUsage(m_CurEventID, ResourceUsage::CPUWrite));
+    if(IsAddingEvents())
+      AddEventResourceUsage(GetResourceManager()->GetResID(texture), ResourceUsage::CPUWrite);
 
     AddResourceInitChunk(texture);
   }
@@ -6070,9 +6057,8 @@ bool WrappedOpenGL::Serialise_glTextureSubImage3DEXT(SerialiserType &ser, GLuint
       FreeAlignedBuffer((byte *)pixels);
     }
 
-    if(IsLoading(m_State) && m_CurEventID > 0)
-      m_ResourceUses[GetResourceManager()->GetResID(texture)].push_back(
-          EventUsage(m_CurEventID, ResourceUsage::CPUWrite));
+    if(IsAddingEvents())
+      AddEventResourceUsage(GetResourceManager()->GetResID(texture), ResourceUsage::CPUWrite);
 
     AddResourceInitChunk(texture);
   }
@@ -6295,9 +6281,8 @@ bool WrappedOpenGL::Serialise_glCompressedTextureSubImage1DEXT(SerialiserType &s
       FreeAlignedBuffer((byte *)pixels);
     }
 
-    if(IsLoading(m_State) && m_CurEventID > 0)
-      m_ResourceUses[GetResourceManager()->GetResID(texture)].push_back(
-          EventUsage(m_CurEventID, ResourceUsage::CPUWrite));
+    if(IsAddingEvents())
+      AddEventResourceUsage(GetResourceManager()->GetResID(texture), ResourceUsage::CPUWrite);
 
     AddResourceInitChunk(texture);
   }
@@ -6526,9 +6511,8 @@ bool WrappedOpenGL::Serialise_glCompressedTextureSubImage2DEXT(SerialiserType &s
       FreeAlignedBuffer((byte *)pixels);
     }
 
-    if(IsLoading(m_State) && m_CurEventID > 0)
-      m_ResourceUses[GetResourceManager()->GetResID(texture)].push_back(
-          EventUsage(m_CurEventID, ResourceUsage::CPUWrite));
+    if(IsAddingEvents())
+      AddEventResourceUsage(GetResourceManager()->GetResID(texture), ResourceUsage::CPUWrite);
 
     AddResourceInitChunk(texture);
   }
@@ -6766,9 +6750,8 @@ bool WrappedOpenGL::Serialise_glCompressedTextureSubImage3DEXT(
       FreeAlignedBuffer((byte *)pixels);
     }
 
-    if(IsLoading(m_State) && m_CurEventID > 0)
-      m_ResourceUses[GetResourceManager()->GetResID(texture)].push_back(
-          EventUsage(m_CurEventID, ResourceUsage::CPUWrite));
+    if(IsAddingEvents())
+      AddEventResourceUsage(GetResourceManager()->GetResID(texture), ResourceUsage::CPUWrite);
 
     AddResourceInitChunk(texture);
   }
