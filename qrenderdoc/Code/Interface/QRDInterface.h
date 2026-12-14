@@ -1834,7 +1834,11 @@ protected:
 
 DECLARE_REFLECTION_STRUCT(IPixelDebugSyncPanel);
 
-DOCUMENT(R"(Summary information about one synchronised pixel-debugger group, returned by
+DOCUMENT(R"(
+SyncGroupInfo()
+SyncGroupInfo(other: SyncGroupInfo)
+
+Summary information about one synchronised pixel-debugger group, returned by
 :meth:`PixelDebugSyncManager.GetGroupInfo`.
 )");
 struct SyncGroupInfo
@@ -1888,7 +1892,11 @@ struct SyncGroupInfo
 
 DECLARE_REFLECTION_STRUCT(SyncGroupInfo);
 
-DOCUMENT(R"(A single variable's values compared across all viewers in a sync group, returned as
+DOCUMENT(R"(
+SyncVarDiff()
+SyncVarDiff(other: SyncVarDiff)
+
+A single variable's values compared across all viewers in a sync group, returned as
 part of the list from :meth:`PixelDebugSyncManager.ComputeDiffs`.
 )");
 struct SyncVarDiff

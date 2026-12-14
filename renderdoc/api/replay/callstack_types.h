@@ -72,7 +72,12 @@ enum class PDBStatus : uint32_t
 
 DECLARE_REFLECTION_ENUM(PDBStatus);
 
-DOCUMENT(R"(Per-module symbol load status reported after callstack resolution.)");
+DOCUMENT(R"(
+ModuleStatus()
+ModuleStatus(other: ModuleStatus)
+
+Per-module symbol load status reported after callstack resolution.
+)");
 struct ModuleStatus
 {
   DOCUMENT("");
