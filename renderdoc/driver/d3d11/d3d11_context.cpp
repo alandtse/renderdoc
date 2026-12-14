@@ -1118,6 +1118,10 @@ void WrappedID3D11DeviceContext::AddUsage(const ActionDescription &a)
     if(shad)
       shad->GetDetails();
 
+    // records which events bind each shader, for the Event Browser's $shader() filter
+    if(sh.Object)
+      AddResourceUsage(GetIDForDeviceChild(sh.Object), e, ShaderUsage(s));
+
     for(int i = 0; i < D3D11_COMMONSHADER_CONSTANT_BUFFER_API_SLOT_COUNT; i++)
       if(sh.Used_CB(i))
         AddResourceUsage(GetIDForDeviceChild(sh.ConstantBuffers[i]), e, CBUsage(s));
