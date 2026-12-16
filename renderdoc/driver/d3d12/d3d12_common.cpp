@@ -171,6 +171,19 @@ void BarrierSet::Configure(ID3D12Resource *res, const SubresourceStateVector &st
       resourceAccess = D3D12_BARRIER_ACCESS_RESOLVE_SOURCE;
       resourceSync = D3D12_BARRIER_SYNC_RESOLVE;
       break;
+    case RTAccess:
+      resourceState = D3D12_RESOURCE_STATE_RENDER_TARGET;
+      resourceLayout = D3D12_BARRIER_LAYOUT_RENDER_TARGET;
+      resourceAccess = D3D12_BARRIER_ACCESS_RENDER_TARGET;
+      resourceSync = D3D12_BARRIER_SYNC_RENDER_TARGET;
+      break;
+    case DSAccess:
+      resourceState = D3D12_RESOURCE_STATE_DEPTH_WRITE;
+      resourceLayout = D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE;
+      resourceAccess =
+          D3D12_BARRIER_ACCESS_DEPTH_STENCIL_WRITE | D3D12_BARRIER_ACCESS_DEPTH_STENCIL_READ;
+      resourceSync = D3D12_BARRIER_SYNC_DEPTH_STENCIL;
+      break;
     default:
     // should not happen but is the neatest solution to uninitialised variable warnings
     case CopySourceAccess:
@@ -318,7 +331,7 @@ void BarrierSet::Unapply(ID3D12GraphicsCommandListX *list)
   RDCASSERT(newToOldBarriers.empty());
 }
 
-bool EnableD3D12DebugLayer(D3D12DevConfiguration *devConfig,
+bool EnableD3D12DebugLayer(D3D12DevConfiguration *devConfig, bool gpuValidation,
                            PFN_D3D12_GET_DEBUG_INTERFACE getDebugInterface)
 {
   ID3D12Debug *debug = NULL;
@@ -363,7 +376,7 @@ bool EnableD3D12DebugLayer(D3D12DevConfiguration *devConfig,
 
     RDCDEBUG("Enabling debug layer");
 
-    if(RenderDoc::Inst().IsReplayApp() && D3D12_Debug_EnableGPUVA())
+    if(RenderDoc::Inst().IsReplayApp() && (D3D12_Debug_EnableGPUVA() || gpuValidation))
     {
       ID3D12Debug1 *debug1 = NULL;
       HRESULT hr = debug->QueryInterface(__uuidof(ID3D12Debug1), (void **)&debug1);
@@ -560,6 +573,10 @@ bool D3D12InitParams::IsSupportedVersion(uint64_t ver)
   //                version jump was to match vulkan version, as page table is agnostic.
   //                Version numbers are arbitrary and just have to be increasing
   if(ver == 0x17)
+    return true;
+
+  // 0x20 -> 0x21 - serialise device ID
+  if(ver == 0x20)
     return true;
 
   return false;
@@ -1008,11 +1025,11 @@ UINT GetResourceNumMipLevels(const D3D12_RESOURCE_DESC *desc)
   return 1;
 }
 
-UINT GetNumSubresources(ID3D12Device *dev, const D3D12_RESOURCE_DESC *desc)
+UINT GetNumSubresources(WrappedID3D12Device *dev, const D3D12_RESOURCE_DESC *desc)
 {
   D3D12_FEATURE_DATA_FORMAT_INFO formatInfo = {};
   formatInfo.Format = desc->Format;
-  dev->CheckFeatureSupport(D3D12_FEATURE_FORMAT_INFO, &formatInfo, sizeof(formatInfo));
+  dev->CheckFeatureSupportAuto(D3D12_FEATURE_FORMAT_INFO, &formatInfo, sizeof(formatInfo));
 
   UINT planes = RDCMAX((UINT8)1, formatInfo.PlaneCount);
 
@@ -1933,6 +1950,12 @@ D3D12_EXPANDED_PIPELINE_STATE_STREAM_DESC::D3D12_EXPANDED_PIPELINE_STATE_STREAM_
       {
         ViewInstancing = ptr->data.ViewInstancing;
         ITER_ADV(D3D12_VIEW_INSTANCING_DESC);
+        break;
+      }
+      case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PSDB:
+      {
+        // skip for now, this will strip it from the stream descriptor
+        ITER_ADV(D3D12_SHADER_CACHE_SESSION_SUBOBJECT_DESC);
         break;
       }
       default:

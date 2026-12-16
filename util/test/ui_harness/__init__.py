@@ -75,6 +75,7 @@ class TestRunner(qrd.CaptureViewer):
         self.thread = None
         self.relaunch: qrd.QWidget | None = None
         self.abort: qrd.QWidget | None = None
+        self.validation = False
         super().__init__()
 
     def OnCaptureLoaded(self):
@@ -128,6 +129,8 @@ class TestRunner(qrd.CaptureViewer):
         self.test.controller = pyrenderdoc.GetBlockingController()
         self.test.sdfile = pyrenderdoc.GetStructuredFile()
 
+        self.test.capture_filename = pyrenderdoc.GetCaptureFilename()
+
         rdtest.log.begin_test(rdtest.get_current_test_name(), False)
 
         if debugging:
@@ -135,7 +138,10 @@ class TestRunner(qrd.CaptureViewer):
         else:
             try:
                 self.test.check_capture()
+                rdtest.log.success("Test passed")
             except AbortTestException as ex:
+                outputter.write("\n")
+                rdtest.log.print("Test aborted")
                 pass  # don't open any contexts
             except rdtest.TestFailureException as ex:
                 outputter.write("\n")
@@ -221,10 +227,8 @@ class TestRunner(qrd.CaptureViewer):
 
         rdtest.log.set_context(None)
 
-        pyrenderdoc.InvokeOntoUIThread(
-            lambda: self.mqt.SetWidgetEnabled(self.relaunch, True)
-            and self.mqt.SetWidgetEnabled(self.abort, False)
-        )
+        pyrenderdoc.InvokeOntoUIThread(lambda: self.mqt.SetWidgetEnabled(self.relaunch, True))
+        pyrenderdoc.InvokeOntoUIThread(lambda: self.mqt.SetWidgetEnabled(self.abort, False))
 
         self.test = None
 
@@ -242,15 +246,46 @@ def run_test(pyrenderdoc: qrd.CaptureContext, widget: qrd.QWidget, data: str):
 
     watcher.test = rdtest.get_current_test()()
 
+    name = watcher.test.demos_test_name
+    max_frames = 50 + watcher.test.demos_frame_cap + watcher.test.demos_frame_count
+
     pyrenderdoc.ShowCaptureDialog()
     dialog = pyrenderdoc.GetCaptureDialog()
     s = dialog.Settings()
     s.executable = rdtest.get_demos_binary()
-    s.commandLine = f"{name} --frames 10"
-    s.numQueuedFrames = 1
-    s.queuedFrameCap = 5
+    s.commandLine = f"{name} --frames {max_frames}"
+    if watcher.validation:
+        s.commandLine += " --debug --gpuva --break-on-error"
+        rdtest.set_strict_validation(True)
+    else:
+        rdtest.set_strict_validation(False)
+    s.numQueuedFrames = watcher.test.demos_frame_count
+    s.queuedFrameCap = watcher.test.demos_frame_cap
     dialog.SetSettings(s)
-    dialog.Launch()
+    cap = dialog.Launch()
+    cap.PreventAutoClose()
+
+    dc_counter = 0
+    def check_cb():
+        nonlocal dc_counter
+        caps = cap.GetCaptures()
+        if len(caps) > 0:
+            opts = rd.ReplayOptions(pyrenderdoc.Config().DefaultReplayOptions)
+            if watcher.validation:
+                opts.apiValidation = opts.gpuValidation = True
+            cap.OpenCapture(caps[0].captureID, opts)
+            cap.Close(True)
+            return
+
+        if not cap.IsConnected():
+            dc_counter += 1
+            if dc_counter > 5:
+                return
+
+        pyrenderdoc.DelayedCallback(200, check_cb)
+
+    check_cb()
+
 
 
 def rerun_test(pyrenderdoc: qrd.CaptureContext, widget: qrd.QWidget, data: str):
@@ -266,10 +301,15 @@ def abort_test(pyrenderdoc: qrd.CaptureContext, widget: qrd.QWidget, data: str):
 
 
 def fast_fail_changed(pyrenderdoc: qrd.CaptureContext, widget: qrd.QWidget, data: str):
-    ext = pyrenderdoc.Extensions()
-    mqt = ext.GetMiniQtHelper()
+    mqt = pyrenderdoc.Extensions().GetMiniQtHelper()
 
     rdtest.log.fast_fail = mqt.IsWidgetChecked(widget)
+
+def validation_changed(pyrenderdoc: qrd.CaptureContext, widget: qrd.QWidget, data: str):
+    mqt = pyrenderdoc.Extensions().GetMiniQtHelper()
+
+    watcher.validation = mqt.IsWidgetChecked(widget)
+
 
 test_avail: List[str] = []
 
@@ -287,14 +327,17 @@ def filter_updated(selector: qrd.QWidget, filter: qrd.QWidget):
 
     cur = mqt.GetWidgetText(selector)
 
-    tests = [x for x in test_names if re.search(filter_text.lower(), x.lower()) is not None]
+    try:
+        tests = [x for x in test_names if re.search(filter_text.lower(), x.lower()) is not None]
+    except re.error:
+        tests = []
 
     # filter by tests available in the demos (mostly eliminates D3D tests on linux)
     if len(test_avail) == 0:
         demo_tests = rdtest.fetch_tests()
         test_avail = [x for x in demo_tests.keys() if demo_tests[x][0]]
 
-    tests = [x for x in tests if x in test_avail]
+    tests = [x for x in tests if rdtest.get_test(x).demos_test_name in test_avail]
 
     mqt.SetComboOptions(selector, tests)
 
@@ -339,6 +382,10 @@ def harness(pyrenderdoc: qrd.CaptureContext, params: Dict[str, Any]):
     mqt.SetWidgetText(fast_fail, "Fast fail (exception on first error print)")
     mqt.SetWidgetChecked(fast_fail, True)
 
+    validation = mqt.CreateCheckbox(validation_changed)
+    mqt.SetWidgetText(validation, "Enable validation (non-fatal)")
+    mqt.SetWidgetChecked(validation, False)
+
     vlayout = mqt.CreateVerticalContainer()
 
     hlayout = mqt.CreateHorizontalContainer()
@@ -357,6 +404,7 @@ def harness(pyrenderdoc: qrd.CaptureContext, params: Dict[str, Any]):
     mqt.AddWidget(vlayout, hlayout)
 
     mqt.AddWidget(vlayout, fast_fail)
+    mqt.AddWidget(vlayout, validation)
     mqt.AddWidget(vlayout, outputWidget)
 
     mqt.AddWidget(top, vlayout)

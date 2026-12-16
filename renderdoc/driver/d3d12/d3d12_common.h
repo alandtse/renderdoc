@@ -35,7 +35,7 @@
 
 // we need to use the most-derived native interface all over the place. To make things easier when
 // new versions come out we typedef it here when we don't need the specific interface
-using ID3D12GraphicsCommandListX = ID3D12GraphicsCommandList10;
+using ID3D12GraphicsCommandListX = ID3D12GraphicsCommandList13;
 
 // replay only class for handling marker regions
 struct D3D12MarkerRegion
@@ -65,7 +65,7 @@ struct D3D12DevConfiguration
   ID3D12DeviceRemovedExtendedDataSettings *dred = NULL;
 };
 
-bool EnableD3D12DebugLayer(D3D12DevConfiguration *devConfig,
+bool EnableD3D12DebugLayer(D3D12DevConfiguration *devConfig, bool gpuValidation,
                            PFN_D3D12_GET_DEBUG_INTERFACE getDebugInterface);
 bool EnableDRED(D3D12DevConfiguration *devConfig, PFN_D3D12_GET_DEBUG_INTERFACE getDebugInterface);
 HRESULT EnumAdapterByLuid(IDXGIFactory1 *factory, LUID luid, IDXGIAdapter **pAdapter);
@@ -202,6 +202,8 @@ struct BarrierSet
     CopySourceAccess,
     CopyDestAccess,
     ResolveSourceAccess,
+    RTAccess,
+    DSAccess,
   };
 
   // set up the barriers to barrier this resource a given type of access
@@ -254,9 +256,11 @@ D3D12_DEPTH_STENCIL_DESC2 Upconvert(const D3D12_DEPTH_STENCIL_DESC1 &desc);
 D3D12_RASTERIZER_DESC2 Upconvert(const D3D12_RASTERIZER_DESC &desc);
 D3D12_SAMPLER_DESC2 ConvertStaticSampler(const D3D12_STATIC_SAMPLER_DESC1 &samp);
 
+class WrappedID3D12Device;
+
 ShaderStageMask ConvertVisibility(D3D12_SHADER_VISIBILITY ShaderVisibility);
-UINT GetNumSubresources(ID3D12Device *dev, const D3D12_RESOURCE_DESC *desc);
-inline UINT GetNumSubresources(ID3D12Device *dev, const D3D12_RESOURCE_DESC1 *desc)
+UINT GetNumSubresources(WrappedID3D12Device *dev, const D3D12_RESOURCE_DESC *desc);
+inline UINT GetNumSubresources(WrappedID3D12Device *dev, const D3D12_RESOURCE_DESC1 *desc)
 {
   // D3D12_RESOURCE_DESC is the same as the start of D3D12_RESOURCE_DESC1
   D3D12_RESOURCE_DESC desc0;
@@ -649,6 +653,9 @@ struct D3D12CommandSignature
   SERIALISE_INTERFACE(ID3D12GraphicsCommandList8);  \
   SERIALISE_INTERFACE(ID3D12GraphicsCommandList9);  \
   SERIALISE_INTERFACE(ID3D12GraphicsCommandList10); \
+  SERIALISE_INTERFACE(ID3D12GraphicsCommandList11); \
+  SERIALISE_INTERFACE(ID3D12GraphicsCommandList12); \
+  SERIALISE_INTERFACE(ID3D12GraphicsCommandList13); \
   SERIALISE_INTERFACE(ID3D12RootSignature);         \
   SERIALISE_INTERFACE(ID3D12Resource);              \
   SERIALISE_INTERFACE(ID3D12QueryHeap);             \
@@ -1332,5 +1339,18 @@ enum class D3D12Chunk : uint32_t
   Device_TryCreateRenderTargetView,
   Device_TryCreateDepthStencilView,
   Device_CreateQueryHeap1,
+  List_WaitBarrier,
+  List_SignalBarrier,
+  List_CopyBufferRegions,
+  List_CopyTextureRegions,
+  List_CopyResources,
+  List_CopyTilesAsync,
+  List_ResolveSubresourceRegionAsync,
+  List_ResolveQueryDataAsync,
+  List_ClearBoundDepthStencilView,
+  List_ClearBoundRenderTargetViews,
+  List_ClearTextureSubresources,
+  List_FillBuffers,
+  List_ConvertLinearAlgebraMatrix,
   Max,
 };

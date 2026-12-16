@@ -48,6 +48,8 @@ RDOC_EXTERN_CONFIG(bool, Replay_Debug_PrintChunkTimings);
 
 RDOC_EXTERN_CONFIG(bool, Replay_Debug_SingleThreadedCompilation);
 
+RDOC_EXTERN_CONFIG(bool, Replay_Debug_BreakOnDebug);
+
 RDOC_DEBUG_CONFIG(bool, D3D12_Debug_SingleSubmitFlushing, false,
                   "Every command buffer is submitted and fully flushed to the GPU, to narrow down "
                   "the source of problems.");
@@ -119,7 +121,8 @@ HRESULT STDMETHODCALLTYPE DummyID3D12DebugDevice::QueryInterface(REFIID riid, vo
      riid == __uuidof(ID3D12Device9) || riid == __uuidof(ID3D12Device10) ||
      riid == __uuidof(ID3D12Device11) || riid == __uuidof(ID3D12Device12) ||
      riid == __uuidof(ID3D12Device13) || riid == __uuidof(ID3D12Device14) ||
-     riid == __uuidof(ID3D12Device15))
+     riid == __uuidof(ID3D12Device15) || riid == __uuidof(ID3D12Device16) ||
+     riid == __uuidof(ID3D12Device17))
     return m_pDevice->QueryInterface(riid, ppvObject);
 
   if(riid == __uuidof(IUnknown))
@@ -157,7 +160,7 @@ HRESULT STDMETHODCALLTYPE WrappedID3D12DebugDevice::QueryInterface(REFIID riid, 
      riid == __uuidof(ID3D12Device9) || riid == __uuidof(ID3D12Device10) ||
      riid == __uuidof(ID3D12Device11) || riid == __uuidof(ID3D12Device12) ||
      riid == __uuidof(ID3D12Device13) || riid == __uuidof(ID3D12Device14) ||
-     riid == __uuidof(ID3D12Device15))
+     riid == __uuidof(ID3D12Device15) || riid == __uuidof(ID3D12Device16))
     return m_pDevice->QueryInterface(riid, ppvObject);
 
   if(riid == __uuidof(IUnknown))
@@ -223,6 +226,61 @@ D3D12_APPLICATION_SPECIFIC_DRIVER_BLOB_STATUS STDMETHODCALLTYPE
 WrappedDeviceTools::GetApplicationSpecificDriverBlobStatus(void)
 {
   return m_pDevice.GetApplicationSpecificDriverBlobStatus();
+}
+
+HRESULT STDMETHODCALLTYPE
+WrappedDeviceTools::SetUserDefinedAnnotationMode(_In_ D3D12_USER_DEFINED_ANNOTATION_MODE mode)
+{
+  return m_pDevice.SetUserDefinedAnnotationMode(mode);
+}
+
+D3D12_USER_DEFINED_ANNOTATION_MODE STDMETHODCALLTYPE
+WrappedDeviceTools::GetUserDefinedAnnotationMode(void)
+{
+  return m_pDevice.GetUserDefinedAnnotationMode();
+}
+
+HRESULT STDMETHODCALLTYPE WrappedDeviceDumpFile::QueryInterface(REFIID riid, void **ppvObject)
+{
+  return m_pDevice.QueryInterface(riid, ppvObject);
+}
+
+ULONG STDMETHODCALLTYPE WrappedDeviceDumpFile::AddRef()
+{
+  return m_pDevice.AddRef();
+}
+
+ULONG STDMETHODCALLTYPE WrappedDeviceDumpFile::Release()
+{
+  return m_pDevice.Release();
+}
+
+HRESULT STDMETHODCALLTYPE
+WrappedDeviceDumpFile::ConfigureDumpFile(_In_ D3D12_DUMP_FILE_DRIVER_OPTIONS driverOptions)
+{
+  return m_pDevice.ConfigureDumpFile(driverOptions);
+}
+
+void STDMETHODCALLTYPE WrappedDeviceDumpFile::SetDumpFileCallbacks(
+    _In_ D3D12_DUMPFILEBEGINCALLBACK pBeginCallback, _In_ D3D12_DUMPFILEENDCALLBACK pEndCallback)
+{
+  m_pDevice.SetDumpFileCallbacks(pBeginCallback, pEndCallback);
+}
+
+HRESULT STDMETHODCALLTYPE WrappedDeviceDumpFile::AddBlobToDumpFile(
+    _In_reads_bytes_(sizeBytes) void *pBlob, _In_ UINT sizeBytes, _In_ UINT64 metadata)
+{
+  return m_pDevice.AddBlobToDumpFile(pBlob, sizeBytes, metadata);
+}
+
+void STDMETHODCALLTYPE WrappedDeviceDumpFile::RetainDumpFile(_In_ BOOL retain)
+{
+  m_pDevice.RetainDumpFile(retain);
+}
+
+D3D12_DEVICE_ERROR_CODE STDMETHODCALLTYPE WrappedDeviceDumpFile::GetDeviceErrorCode(void)
+{
+  return m_pDevice.GetDeviceErrorCode();
 }
 
 HRESULT STDMETHODCALLTYPE WrappedID3D12SharingContract::QueryInterface(REFIID riid, void **ppvObject)
@@ -584,6 +642,7 @@ WrappedID3D12Device::WrappedID3D12Device(ID3D12Device *realDevice, D3D12InitPara
       m_debugLayerEnabled(enabledDebugLayer),
       m_WrappedDownlevel(*this),
       m_WrappedDeviceTools(*this),
+      m_WrappedDeviceDumpFile(*this),
       m_DRED(*this),
       m_DREDSettings(*this),
       m_SharingContract(*this),
@@ -613,6 +672,17 @@ WrappedID3D12Device::WrappedID3D12Device(ID3D12Device *realDevice, D3D12InitPara
   RDCEraseEl(m_D3D12Opts15);
   RDCEraseEl(m_D3D12Opts16);
 
+  m_InitParams = params;
+
+  if(m_InitParams.SDKVersion == 0)
+  {
+    HMODULE D3D12Core = GetModuleHandleA("D3D12Core.dll");
+    if(D3D12Core)
+    {
+      m_InitParams.SDKVersion = *(DWORD *)GetProcAddress(D3D12Core, "D3D12SDKVersion");
+    }
+  }
+
   m_pDevice1 = NULL;
   m_pDevice2 = NULL;
   m_pDevice3 = NULL;
@@ -628,6 +698,8 @@ WrappedID3D12Device::WrappedID3D12Device(ID3D12Device *realDevice, D3D12InitPara
   m_pDevice13 = NULL;
   m_pDevice14 = NULL;
   m_pDevice15 = NULL;
+  m_pDevice16 = NULL;
+  m_pDevice17 = NULL;
   m_pDownlevel = NULL;
   if(m_pDevice)
   {
@@ -646,6 +718,8 @@ WrappedID3D12Device::WrappedID3D12Device(ID3D12Device *realDevice, D3D12InitPara
     m_pDevice->QueryInterface(__uuidof(ID3D12Device13), (void **)&m_pDevice13);
     m_pDevice->QueryInterface(__uuidof(ID3D12Device14), (void **)&m_pDevice14);
     m_pDevice->QueryInterface(__uuidof(ID3D12Device15), (void **)&m_pDevice15);
+    m_pDevice->QueryInterface(__uuidof(ID3D12Device16), (void **)&m_pDevice16);
+    m_pDevice->QueryInterface(__uuidof(ID3D12Device17), (void **)&m_pDevice17);
     m_pDevice->QueryInterface(__uuidof(ID3D12DeviceRemovedExtendedData), (void **)&m_DRED.m_pReal);
     m_pDevice->QueryInterface(__uuidof(ID3D12DeviceRemovedExtendedData1), (void **)&m_DRED.m_pReal1);
     m_pDevice->QueryInterface(__uuidof(ID3D12DeviceRemovedExtendedDataSettings),
@@ -657,6 +731,8 @@ WrappedID3D12Device::WrappedID3D12Device(ID3D12Device *realDevice, D3D12InitPara
     m_pDevice->QueryInterface(__uuidof(ID3D12DeviceDownlevel), (void **)&m_pDownlevel);
     m_pDevice->QueryInterface(__uuidof(ID3D12DeviceTools), (void **)&m_pDeviceTools);
     m_pDevice->QueryInterface(__uuidof(ID3D12DeviceTools1), (void **)&m_pDeviceTools1);
+    m_pDevice->QueryInterface(__uuidof(ID3D12DeviceTools2), (void **)&m_pDeviceTools2);
+    m_pDevice->QueryInterface(__uuidof(ID3D12DeviceDumpFile), (void **)&m_pDeviceDumpFile);
     m_pDevice->QueryInterface(__uuidof(ID3D12CompatibilityDevice), (void **)&m_CompatDevice.m_pReal);
     m_pDevice->QueryInterface(__uuidof(ID3D12DeviceStatistics), (void **)&m_DeviceStats.m_pReal);
     m_pDevice->QueryInterface(__uuidof(ID3D12SharingContract), (void **)&m_SharingContract.m_pReal);
@@ -673,8 +749,7 @@ WrappedID3D12Device::WrappedID3D12Device(ID3D12Device *realDevice, D3D12InitPara
          D3D_ROOT_SIGNATURE_VERSION_1_0})
     {
       D3D12_FEATURE_DATA_ROOT_SIGNATURE rootSigVer = {verToCheck};
-      hr = m_pDevice->CheckFeatureSupport(D3D12_FEATURE_ROOT_SIGNATURE, &rootSigVer,
-                                          sizeof(rootSigVer));
+      hr = CheckFeatureSupportAuto(D3D12_FEATURE_ROOT_SIGNATURE, &rootSigVer, sizeof(rootSigVer));
       if(hr == S_OK)
       {
         m_RootSigVersion = rootSigVer.HighestVersion;
@@ -682,54 +757,50 @@ WrappedID3D12Device::WrappedID3D12Device(ID3D12Device *realDevice, D3D12InitPara
       }
     }
 
-    hr = m_pDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &m_D3D12Opts,
-                                        sizeof(m_D3D12Opts));
+    hr = CheckFeatureSupportAuto(D3D12_FEATURE_D3D12_OPTIONS, &m_D3D12Opts, sizeof(m_D3D12Opts));
     if(hr != S_OK)
       RDCEraseEl(m_D3D12Opts);
-    hr = m_pDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS1, &m_D3D12Opts1,
-                                        sizeof(m_D3D12Opts1));
+    hr = CheckFeatureSupportAuto(D3D12_FEATURE_D3D12_OPTIONS1, &m_D3D12Opts1, sizeof(m_D3D12Opts1));
     if(hr != S_OK)
       RDCEraseEl(m_D3D12Opts1);
-    hr = m_pDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS2, &m_D3D12Opts2,
-                                        sizeof(m_D3D12Opts2));
+    hr = CheckFeatureSupportAuto(D3D12_FEATURE_D3D12_OPTIONS2, &m_D3D12Opts2, sizeof(m_D3D12Opts2));
     if(hr != S_OK)
       RDCEraseEl(m_D3D12Opts2);
-    hr = m_pDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS3, &m_D3D12Opts3,
-                                        sizeof(m_D3D12Opts3));
+    hr = CheckFeatureSupportAuto(D3D12_FEATURE_D3D12_OPTIONS3, &m_D3D12Opts3, sizeof(m_D3D12Opts3));
     if(hr != S_OK)
       RDCEraseEl(m_D3D12Opts3);
-    hr = m_pDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &m_D3D12Opts5,
-                                        sizeof(m_D3D12Opts5));
+    hr = CheckFeatureSupportAuto(D3D12_FEATURE_D3D12_OPTIONS5, &m_D3D12Opts5, sizeof(m_D3D12Opts5));
     if(hr != S_OK)
       RDCEraseEl(m_D3D12Opts5);
-    hr = m_pDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS6, &m_D3D12Opts6,
-                                        sizeof(m_D3D12Opts6));
+    hr = CheckFeatureSupportAuto(D3D12_FEATURE_D3D12_OPTIONS6, &m_D3D12Opts6, sizeof(m_D3D12Opts6));
     if(hr != S_OK)
       RDCEraseEl(m_D3D12Opts6);
-    hr = m_pDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS7, &m_D3D12Opts7,
-                                        sizeof(m_D3D12Opts7));
+    hr = CheckFeatureSupportAuto(D3D12_FEATURE_D3D12_OPTIONS7, &m_D3D12Opts7, sizeof(m_D3D12Opts7));
     if(hr != S_OK)
       RDCEraseEl(m_D3D12Opts7);
-    hr = m_pDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS9, &m_D3D12Opts9,
-                                        sizeof(m_D3D12Opts9));
+    hr = CheckFeatureSupportAuto(D3D12_FEATURE_D3D12_OPTIONS9, &m_D3D12Opts9, sizeof(m_D3D12Opts9));
     if(hr != S_OK)
       RDCEraseEl(m_D3D12Opts9);
-    hr = m_pDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12, &m_D3D12Opts12,
-                                        sizeof(m_D3D12Opts12));
+    hr = CheckFeatureSupportAuto(D3D12_FEATURE_D3D12_OPTIONS12, &m_D3D12Opts12,
+                                 sizeof(m_D3D12Opts12));
     if(hr != S_OK)
       RDCEraseEl(m_D3D12Opts12);
-    hr = m_pDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS14, &m_D3D12Opts14,
-                                        sizeof(m_D3D12Opts14));
+    hr = CheckFeatureSupportAuto(D3D12_FEATURE_D3D12_OPTIONS14, &m_D3D12Opts14,
+                                 sizeof(m_D3D12Opts14));
     if(hr != S_OK)
       RDCEraseEl(m_D3D12Opts14);
-    hr = m_pDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS15, &m_D3D12Opts15,
-                                        sizeof(m_D3D12Opts15));
+    hr = CheckFeatureSupportAuto(D3D12_FEATURE_D3D12_OPTIONS15, &m_D3D12Opts15,
+                                 sizeof(m_D3D12Opts15));
     if(hr != S_OK)
       RDCEraseEl(m_D3D12Opts15);
-    hr = m_pDevice->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS16, &m_D3D12Opts16,
-                                        sizeof(m_D3D12Opts16));
+    hr = CheckFeatureSupportAuto(D3D12_FEATURE_D3D12_OPTIONS16, &m_D3D12Opts16,
+                                 sizeof(m_D3D12Opts16));
     if(hr != S_OK)
       RDCEraseEl(m_D3D12Opts16);
+    hr = CheckFeatureSupportAuto(D3D12_FEATURE_D3D12_OPTIONS19, &m_D3D12Opts19,
+                                 sizeof(m_D3D12Opts19));
+    if(hr != S_OK)
+      RDCEraseEl(m_D3D12Opts19);
   }
 
   // refcounters implicitly construct with one reference, but we don't start with any soft
@@ -756,8 +827,6 @@ WrappedID3D12Device::WrappedID3D12Device(ID3D12Device *realDevice, D3D12InitPara
   initStateCurBatch = 0;
   initStateCurList = NULL;
 
-  m_InitParams = params;
-
   if(RenderDoc::Inst().IsReplayApp())
   {
     m_State = CaptureState::LoadingReplaying;
@@ -769,8 +838,6 @@ WrappedID3D12Device::WrappedID3D12Device(ID3D12Device *realDevice, D3D12InitPara
     }
 
     m_FrameCaptureRecord = NULL;
-
-    ResourceIDGen::SetReplayResourceIDs();
 
     HMODULE D3D12Core = GetModuleHandleA("D3D12Core.dll");
     if(D3D12Core != NULL)
@@ -897,31 +964,34 @@ WrappedID3D12Device::WrappedID3D12Device(ID3D12Device *realDevice, D3D12InitPara
     {
       m_pInfoQueue->SetMuteDebugOutput(false);
 
-      D3D12_MESSAGE_ID mute[] = {
-          // the runtime cries foul when you use normal APIs in expected ways (for simple markers)
-          D3D12_MESSAGE_ID_CORRUPTED_PARAMETER2,
+      if(Replay_Debug_BreakOnDebug())
+      {
+        m_pInfoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_CORRUPTION, TRUE);
+        m_pInfoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_ERROR, TRUE);
+        m_pInfoQueue->SetBreakOnSeverity(D3D12_MESSAGE_SEVERITY_WARNING, TRUE);
+      }
 
+      D3D12_MESSAGE_ID mute[] = {
           // super spammy, mostly just perf warning, and impossible to fix for our cases
           D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE,
           D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE,
 
-          // caused often by an over-declaration in the root signature to match between
-          // different shaders, and in some descriptors are entirely skipped. We rely on
-          // the user to get this right - if the error is non-fatal, any real problems
-          // will be potentially highlighted in the pipeline view
-          D3D12_MESSAGE_ID_INVALID_DESCRIPTOR_HANDLE,
-          D3D12_MESSAGE_ID_COMMAND_LIST_DESCRIPTOR_TABLE_NOT_SET,
+          // runtime understandably saying it can't do anything with aliasing - which we introduce
+          // due to whole-mem buffers
+          D3D12_MESSAGE_ID_HEAP_ADDRESS_RANGE_INTERSECTS_MULTIPLE_BUFFERS,
 
-          // message about a NULL range to map for reading/writing the whole resource
-          // which is "inefficient" but for our use cases it's almost always what we mean.
-          D3D12_MESSAGE_ID_MAP_INVALID_NULLRANGE,
+          // should not be an error, this is complaining about normal and correct usage??
+          D3D12_MESSAGE_ID_GETPRIVATEDATA_MOREDATA,
 
-          // D3D12_MESSAGE_ID_COMMAND_LIST_STATIC_DESCRIPTOR_RESOURCE_DIMENSION_MISMATCH
-          // message about mismatched SRV dimensions, which it seems to get wrong with the
-          // dummy NULL descriptors on the texture sampling code
-          D3D12_MESSAGE_ID_COMMAND_LIST_STATIC_DESCRIPTOR_RESOURCE_DIMENSION_MISMATCH,
+          // this is a real warning but we can hit it sometimes with a fixed colour shader
+          // outputting to depth-only passes in the pixel history
+          D3D12_MESSAGE_ID_CREATEGRAPHICSPIPELINESTATE_RENDERTARGETVIEW_NOT_SET,
 
-          // This error has a bug, it doesn't properly count events
+          // in pixel history if the viewport/scissor don't intersect the pixel, we end up with an
+          // empty scissor on purpose
+          D3D12_MESSAGE_ID_DRAW_EMPTY_SCISSOR_RECTANGLE,
+
+          // this can happen with piecewise replay so we don't want to worry about it
           D3D12_MESSAGE_ID_PIX_EVENT_UNDERFLOW,
       };
 
@@ -929,7 +999,21 @@ WrappedID3D12Device::WrappedID3D12Device(ID3D12Device *realDevice, D3D12InitPara
       filter.DenyList.NumIDs = ARRAY_COUNT(mute);
       filter.DenyList.pIDList = mute;
 
-      m_pInfoQueue->AddStorageFilterEntries(&filter);
+      m_pInfoQueue->PushStorageFilter(&filter);
+    }
+    else
+    {
+      D3D12_MESSAGE_ID mute[] = {
+          // runtime understandably saying it can't do anything with aliasing - which we introduce
+          // due to whole-mem buffers
+          D3D12_MESSAGE_ID_HEAP_ADDRESS_RANGE_INTERSECTS_MULTIPLE_BUFFERS,
+      };
+
+      D3D12_INFO_QUEUE_FILTER filter = {};
+      filter.DenyList.NumIDs = ARRAY_COUNT(mute);
+      filter.DenyList.pIDList = mute;
+
+      m_pInfoQueue->PushStorageFilter(&filter);
     }
   }
   else
@@ -945,7 +1029,7 @@ WrappedID3D12Device::WrappedID3D12Device(ID3D12Device *realDevice, D3D12InitPara
 
 WrappedID3D12Device::~WrappedID3D12Device()
 {
-  if(!m_Replay->IsRemoteProxy())
+  if(!m_Replay->IsRemoteProxy() && !IsStructuredExporting(m_State))
   {
     Threading::JobSystem::SyncAllJobs();
     GetResourceManager()->ResolveDeferredWrappers();
@@ -1017,6 +1101,10 @@ WrappedID3D12Device::~WrappedID3D12Device()
   SAFE_RELEASE(m_pDownlevel);
   SAFE_RELEASE(m_pDeviceTools);
   SAFE_RELEASE(m_pDeviceTools1);
+  SAFE_RELEASE(m_pDeviceTools2);
+  SAFE_RELEASE(m_pDeviceDumpFile);
+  SAFE_RELEASE(m_pDevice17);
+  SAFE_RELEASE(m_pDevice16);
   SAFE_RELEASE(m_pDevice15);
   SAFE_RELEASE(m_pDevice14);
   SAFE_RELEASE(m_pDevice13);
@@ -1084,6 +1172,10 @@ HRESULT WrappedID3D12Device::QueryInterface(REFIID riid, void **ppvObject)
 
   static const GUID ID3D12CompatibilityDevice_uuid = {
       0x8f1c0e3c, 0xfae3, 0x4a82, {0xb0, 0x98, 0xbf, 0xe1, 0x70, 0x82, 0x07, 0xff}};
+
+  // UUID for returning unwrapped ID3D12InfoQueue {6757945B-B78B-4556-B675-B0267068F1B8}
+  static const GUID unwrappedID3D12InfoQueue__uuid = {
+      0x6757945b, 0xb78b, 0x4556, {0xb6, 0x75, 0xb0, 0x26, 0x70, 0x68, 0xf1, 0xb8}};
 
   // unknown/undocumented internal interface
   // {de18ef3a-0x2089-0x4936-0xa3 0xf3- 0xec 0x78 0x7a 0xc6 0xa4 0x0d}
@@ -1379,6 +1471,32 @@ HRESULT WrappedID3D12Device::QueryInterface(REFIID riid, void **ppvObject)
       return E_NOINTERFACE;
     }
   }
+  else if(riid == __uuidof(ID3D12Device16))
+  {
+    if(m_pDevice16)
+    {
+      AddRef();
+      *ppvObject = (ID3D12Device16 *)this;
+      return S_OK;
+    }
+    else
+    {
+      return E_NOINTERFACE;
+    }
+  }
+  else if(riid == __uuidof(ID3D12Device17))
+  {
+    if(m_pDevice17)
+    {
+      AddRef();
+      *ppvObject = (ID3D12Device17 *)this;
+      return S_OK;
+    }
+    else
+    {
+      return E_NOINTERFACE;
+    }
+  }
   else if(riid == __uuidof(ID3D12DeviceConfiguration))
   {
     if(m_DevConfig.IsValid())
@@ -1440,6 +1558,32 @@ HRESULT WrappedID3D12Device::QueryInterface(REFIID riid, void **ppvObject)
       return E_NOINTERFACE;
     }
   }
+  else if(riid == __uuidof(ID3D12DeviceTools2))
+  {
+    if(m_pDeviceTools2)
+    {
+      *ppvObject = &m_WrappedDeviceTools;
+      AddRef();
+      return S_OK;
+    }
+    else
+    {
+      return E_NOINTERFACE;
+    }
+  }
+  else if(riid == __uuidof(ID3D12DeviceDumpFile))
+  {
+    if(m_pDeviceDumpFile)
+    {
+      *ppvObject = &m_WrappedDeviceDumpFile;
+      AddRef();
+      return S_OK;
+    }
+    else
+    {
+      return E_NOINTERFACE;
+    }
+  }
   else if(riid == __uuidof(ID3D12InfoQueue))
   {
     RDCWARN(
@@ -1456,6 +1600,26 @@ HRESULT WrappedID3D12Device::QueryInterface(REFIID riid, void **ppvObject)
     *ppvObject = (ID3D12InfoQueue1 *)&m_DummyInfoQueue;
     m_DummyInfoQueue.AddRef();
     return S_OK;
+  }
+  else if(riid == unwrappedID3D12InfoQueue__uuid)
+  {
+    if(m_pInfoQueue)
+    {
+      *ppvObject = (ID3D12InfoQueue *)m_pInfoQueue;
+      m_pInfoQueue->AddRef();
+      return S_OK;
+    }
+    else
+    {
+      if(!RenderDoc::Inst().GetCaptureOptions().apiValidation)
+      {
+        RDCWARN("API Validation is not enabled, RenderDoc disabled the debug layer.");
+        RDCWARN(
+            "Enable this either in the capture options, or using the RenderDoc API before device "
+            "creation.");
+      }
+      return E_NOINTERFACE;
+    }
   }
   else if(riid == __uuidof(INVAPID3DDevice))
   {
@@ -1909,8 +2073,7 @@ bool WrappedID3D12Device::Serialise_WrapSwapchainBuffer(SerialiserType &ser, IDX
                                                         IUnknown *realSurface)
 {
   WrappedID3D12Resource *pRes =
-      (WrappedID3D12Resource *)(WrappedDeviceChild12<ID3D12Resource, ID3D12Resource1, ID3D12Resource2> *)
-          realSurface;
+      (WrappedID3D12Resource *)(WrappedDeviceChild12<ID3D12Resource, ID3D12Resource3> *)realSurface;
 
   SERIALISE_ELEMENT(Buffer);
   SERIALISE_ELEMENT_LOCAL(SwapbufferID, GetResID(pRes)).TypedAs("ID3D12Resource *"_lit);
@@ -2836,7 +2999,32 @@ bool WrappedID3D12Device::Serialise_BeginCaptureFrame(SerialiserType &ser)
     }
 
     if(numAnnotations > 0)
+    {
       m_Replay->WriteFrameRecord().frameInfo.containsAnnotations = true;
+
+      if(m_pInfoQueue && IsLoading(m_State))
+      {
+        const SDObject *a = m_Replay->GetResourceDesc(m_ResourceID).annotations;
+
+        if(a)
+          a = a->FindChildByKeyPath("__rd.debugmute");
+
+        if(a)
+        {
+          rdcarray<D3D12_MESSAGE_ID> mute;
+          for(size_t i = 0; i < a->NumChildren(); i++)
+          {
+            mute.push_back((D3D12_MESSAGE_ID)a->GetChild(i)->AsUInt32());
+          }
+
+          D3D12_INFO_QUEUE_FILTER filter = {};
+          filter.DenyList.NumIDs = (UINT)mute.size();
+          filter.DenyList.pIDList = mute.data();
+
+          m_pInfoQueue->AddStorageFilterEntries(&filter);
+        }
+      }
+    }
   }
 
   SERIALISE_CHECK_READ_ERRORS();
@@ -2934,6 +3122,7 @@ void WrappedID3D12Device::StartFrameCapture(DeviceOwnedWindow devWnd)
     if(initStateCurList)
     {
       // close the final list
+      D3D12MarkerRegion::End(initStateCurList);
       initStateCurList->Close();
     }
 
@@ -3244,9 +3433,10 @@ bool WrappedID3D12Device::EndFrameCapture(DeviceOwnedWindow devWnd)
     }
 
     {
-      SCOPED_SERIALISE_CHUNK(SystemChunk::DriverInit, sizeof(D3D12InitParams));
+      SCOPED_SERIALISE_CHUNK(SystemChunk::DriverInit, sizeof(D3D12InitParams) + sizeof(ResourceId));
 
       SERIALISE_ELEMENT(m_InitParams);
+      SERIALISE_ELEMENT(m_ResourceID);
     }
 
     RDCDEBUG("Inserting Resource Serialisers");
@@ -3678,7 +3868,7 @@ void WrappedID3D12Device::UploadBLASBufferAddresses()
 
   heapProps.Type = D3D12_HEAP_TYPE_DEFAULT;
   hr = CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &addressBufferResDesc,
-                               D3D12_RESOURCE_STATE_COPY_DEST, NULL, __uuidof(ID3D12Resource),
+                               D3D12_RESOURCE_STATE_COMMON, NULL, __uuidof(ID3D12Resource),
                                (void **)&m_blasAddressBufferResource);
 
   if(!SUCCEEDED(hr))
@@ -3919,8 +4109,9 @@ rdcarray<DebugMessage> WrappedID3D12Device::GetDebugMessages()
     ret.swap(m_DebugMessages);
   }
 
-  // during loading only try and fetch messages if we're doing that deliberately during replay
-  if(IsLoading(m_State) && !m_ReplayOptions.apiValidation)
+  // during loading only try and fetch messages if we're doing that deliberately during replay and
+  // not in strict validation mode (where messages will be left for error-checking and fatal error generation)
+  if(IsLoading(m_State) && (!m_ReplayOptions.apiValidation || m_ReplayOptions.strictValidation))
     return ret;
 
   // during capture, and during loading if the option is enabled, we fetch messages from the API
@@ -4771,7 +4962,6 @@ void WrappedID3D12Device::CreateInternalResources()
   {
     m_QueueReadbackData.device = this;
     m_QueueReadbackData.Resize(4 * 1024 * 1024);
-    InternalRef();
 
     {
       D3D12_COMMAND_QUEUE_DESC desc = {};
@@ -4779,7 +4969,7 @@ void WrappedID3D12Device::CreateInternalResources()
       // make this queue as unwrapped so that it doesn't get included in captures
       GetReal()->CreateCommandQueue(&desc, __uuidof(ID3D12CommandQueue),
                                     (void **)&m_QueueReadbackData.unwrappedQueue);
-      InternalRef();
+
       m_QueueReadbackData.unwrappedQueue->SetName(L"m_QueueReadbackData.queue");
       CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY, __uuidof(ID3D12CommandAllocator),
                              (void **)&m_QueueReadbackData.alloc);
@@ -4814,6 +5004,7 @@ void WrappedID3D12Device::CreateInternalResources()
     CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator),
                            (void **)&m_OverlayAllocs[i]);
     GetResourceManager()->SetInternalResource(m_OverlayAllocs[i]);
+    InternalRef();
 
     CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, m_OverlayAllocs[i], NULL,
                       __uuidof(ID3D12GraphicsCommandList), (void **)&m_OverlayLists[i]);
@@ -5045,6 +5236,11 @@ ID3D12GraphicsCommandListX *WrappedID3D12Device::GetInitialStateList()
     {
       D3D12MarkerRegion::Begin(initStateCurList,
                                "!!!!RenderDoc Internal: ApplyInitialContents batched list");
+    }
+    else
+    {
+      D3D12MarkerRegion::Begin(initStateCurList,
+                               "!!!!RenderDoc Internal: PrepareInitialContents batched list");
     }
   }
 
@@ -5353,6 +5549,19 @@ bool WrappedID3D12Device::ProcessChunk(ReadSerialiser &ser, D3D12Chunk context)
     case D3D12Chunk::Device_TryCreateSampler2:
     case D3D12Chunk::Device_TryCreateRenderTargetView:
     case D3D12Chunk::Device_TryCreateDepthStencilView:
+    case D3D12Chunk::List_WaitBarrier:
+    case D3D12Chunk::List_SignalBarrier:
+    case D3D12Chunk::List_CopyBufferRegions:
+    case D3D12Chunk::List_CopyTextureRegions:
+    case D3D12Chunk::List_CopyResources:
+    case D3D12Chunk::List_CopyTilesAsync:
+    case D3D12Chunk::List_ResolveSubresourceRegionAsync:
+    case D3D12Chunk::List_ResolveQueryDataAsync:
+    case D3D12Chunk::List_ClearBoundDepthStencilView:
+    case D3D12Chunk::List_ClearBoundRenderTargetViews:
+    case D3D12Chunk::List_ClearTextureSubresources:
+    case D3D12Chunk::List_FillBuffers:
+    case D3D12Chunk::List_ConvertLinearAlgebraMatrix:
       RDCERR("Unexpected chunk while processing initialisation: %s", ToStr(context).c_str());
       return false;
 
@@ -5366,6 +5575,16 @@ bool WrappedID3D12Device::ProcessChunk(ReadSerialiser &ser, D3D12Chunk context)
     {
       D3D12InitParams InitParams;
       SERIALISE_ELEMENT(InitParams);
+
+      if(ser.VersionAtLeast(0x21))
+      {
+        SERIALISE_ELEMENT(m_ResourceID);
+
+        AddResource(m_ResourceID, ResourceType::Device, "");
+        ResourceDescription &devdesc = GetReplay()->GetResourceDesc(m_ResourceID);
+        devdesc.SetCustomName("Device");
+        devdesc.initialisationChunks.clear();
+      }
 
       SERIALISE_CHECK_READ_ERRORS();
     }
@@ -5822,6 +6041,8 @@ void WrappedID3D12Device::ReplayLog(uint32_t startEventID, uint32_t endEventID,
     D3D12CommandData &cmd = *m_Queue->GetCommandData();
     cmd.m_Loading = false;
 
+    cmd.m_MarkerUnbalance = 0;
+
     if(!partial)
     {
       cmd.m_Partial[D3D12CommandData::Primary].Reset();
@@ -5883,6 +6104,17 @@ void WrappedID3D12Device::ReplayLog(uint32_t startEventID, uint32_t endEventID,
 
     if(HasFatalError())
       return;
+
+    // pop any unbalanced markers from not finishing a full replay.
+    // only do this when replaying from start
+    if(!partial)
+    {
+      while(cmd.m_MarkerUnbalance > 0)
+      {
+        D3D12MarkerRegion::End(m_Queue);
+        cmd.m_MarkerUnbalance--;
+      }
+    }
 
     ResourceId cmdList = cmd.m_Partial[D3D12CommandData::Primary].partialParent;
     if(cmdList != ResourceId())

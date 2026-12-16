@@ -195,6 +195,16 @@ VkObjectType objType<VkFramebuffer>()
 {
   return VK_OBJECT_TYPE_FRAMEBUFFER;
 }
+template <>
+VkObjectType objType<VkRenderPass>()
+{
+  return VK_OBJECT_TYPE_RENDER_PASS;
+}
+template <>
+VkObjectType objType<VkPipeline>()
+{
+  return VK_OBJECT_TYPE_PIPELINE;
+}
 
 void GPUBuffer::Create(WrappedVulkan *driver, VkDevice dev, VkDeviceSize size, uint32_t ringSize,
                        uint32_t flags)
@@ -229,6 +239,9 @@ void GPUBuffer::Create(WrappedVulkan *driver, VkDevice dev, VkDeviceSize size, u
     bufInfo.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     bufInfo.usage |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
   }
+
+  if(flags & eGPUBufferTransfer)
+    bufInfo.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 
   if(flags & eGPUBufferVBuffer)
     bufInfo.usage |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
@@ -501,9 +514,9 @@ bool VkInitParams::IsSupportedVersion(uint64_t ver)
   return false;
 }
 
-void SanitiseDescriptorBufferImageLayout(VkImageLayout &layout)
+void SanitiseForcedBDAImageLayout(VkImageLayout &layout)
 {
-  // for descriptor buffers we intercept swapchain images so we have to remap present layouts to general
+  // for some cases we intercept swapchain images so we have to remap present layouts to general
   if(layout == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR || layout == VK_IMAGE_LAYOUT_SHARED_PRESENT_KHR)
     layout = VK_IMAGE_LAYOUT_GENERAL;
 }

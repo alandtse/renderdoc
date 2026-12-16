@@ -103,10 +103,6 @@
 typedef VkBufferDeviceAddressInfo VkBufferDeviceAddressInfoEXT;
 typedef VkPhysicalDeviceBufferDeviceAddressFeatures VkPhysicalDeviceBufferDeviceAddressFeaturesKHR;
 
-// enable this to get verbose debugging about when/where/why partial command buffer replay is
-// happening
-#define VERBOSE_PARTIAL_REPLAY OPTION_OFF
-
 // UUID shared with VR runtimes to specify which vkImage is currently presented to the screen
 #define VR_ThumbnailTag_UUID 0x94F5B9E495BCC552ULL
 
@@ -132,7 +128,7 @@ rdcstr HumanDriverName(VkDriverId driverId);
 void SanitiseOldImageLayout(VkImageLayout &layout);
 void SanitiseNewImageLayout(VkImageLayout &layout);
 void SanitiseReplayImageLayout(VkImageLayout &layout);
-void SanitiseDescriptorBufferImageLayout(VkImageLayout &layout);
+void SanitiseForcedBDAImageLayout(VkImageLayout &layout);
 
 void CombineDepthStencilLayouts(rdcarray<VkImageMemoryBarrier> &barriers);
 
@@ -345,6 +341,7 @@ struct GPUBuffer
     eGPUBufferGPULocal = 0x10,
     eGPUBufferIndirectBuffer = 0x20,
     eGPUBufferAddressable = 0x40,
+    eGPUBufferTransfer = 0x80,
   };
 
   void Create(WrappedVulkan *driver, VkDevice dev, VkDeviceSize size, uint32_t ringSize,

@@ -171,6 +171,10 @@ void WrappedVulkan::ReplayIndirectCB(VkCommandBuffer commandBuffer, VkBuffer buf
 
   // copy off the buffer segment to our indirect draw buffer
 
+  // this is invalid because we do all of this buffer modification within a renderpass. We are not
+  // going to attempt to suspend/resume it, so we just accept that we are invalid and ignore the messages
+  m_SuppressDebugMessages = true;
+
   VkMarkerRegion::Begin(StringFormat::Fmt("Drawcall callback replay (drawCount=%u)", countToReplay),
                         commandBuffer);
 
@@ -309,6 +313,8 @@ void WrappedVulkan::ReplayIndirectCB(VkCommandBuffer commandBuffer, VkBuffer buf
   }
 
   VkMarkerRegion::End(commandBuffer);
+
+  m_SuppressDebugMessages = false;
 }
 
 template <typename SerialiserType>
@@ -792,7 +798,7 @@ bool WrappedVulkan::Serialise_vkCmdDrawIndirect(SerialiserType &ser, VkCommandBu
       {
         AddEvent();
         action.customName = name + " end";
-        action.flags = ActionFlags::PopMarker;
+        action.flags = ActionFlags::MultiAction | ActionFlags::PopMarker;
         AddAction(action);
       }
     }
@@ -1153,7 +1159,7 @@ bool WrappedVulkan::Serialise_vkCmdDrawIndexedIndirect(SerialiserType &ser,
       {
         AddEvent();
         action.customName = name + " end";
-        action.flags = ActionFlags::PopMarker;
+        action.flags = ActionFlags::MultiAction | ActionFlags::PopMarker;
         AddAction(action);
       }
     }
@@ -2952,7 +2958,7 @@ bool WrappedVulkan::Serialise_vkCmdDrawIndirectCount(SerialiserType &ser,
 
       AddEvent();
       action.customName = name + " end";
-      action.flags = ActionFlags::PopMarker;
+      action.flags = ActionFlags::MultiAction | ActionFlags::PopMarker;
       AddAction(action);
     }
   }
@@ -3260,7 +3266,7 @@ bool WrappedVulkan::Serialise_vkCmdDrawIndexedIndirectCount(
 
       AddEvent();
       action.customName = name + " end";
-      action.flags = ActionFlags::PopMarker;
+      action.flags = ActionFlags::MultiAction | ActionFlags::PopMarker;
       AddAction(action);
     }
   }
@@ -4547,7 +4553,7 @@ bool WrappedVulkan::Serialise_vkCmdDrawMeshTasksIndirectEXT(SerialiserType &ser,
       {
         AddEvent();
         action.customName = name + " end";
-        action.flags = ActionFlags::PopMarker;
+        action.flags = ActionFlags::MultiAction | ActionFlags::PopMarker;
         AddAction(action);
       }
     }
@@ -4850,7 +4856,7 @@ bool WrappedVulkan::Serialise_vkCmdDrawMeshTasksIndirectCountEXT(
 
       AddEvent();
       action.customName = name + " end";
-      action.flags = ActionFlags::PopMarker;
+      action.flags = ActionFlags::MultiAction | ActionFlags::PopMarker;
       AddAction(action);
     }
   }
@@ -6052,7 +6058,7 @@ bool WrappedVulkan::Serialise_vkCmdDrawIndexedIndirect2KHR(SerialiserType &ser,
       {
         AddEvent();
         action.customName = name + " end";
-        action.flags = ActionFlags::PopMarker;
+        action.flags = ActionFlags::MultiAction | ActionFlags::PopMarker;
         AddAction(action);
       }
     }
@@ -6400,7 +6406,7 @@ bool WrappedVulkan::Serialise_vkCmdDrawIndirect2KHR(SerialiserType &ser,
       {
         AddEvent();
         action.customName = name + " end";
-        action.flags = ActionFlags::PopMarker;
+        action.flags = ActionFlags::MultiAction | ActionFlags::PopMarker;
         AddAction(action);
       }
     }
@@ -6701,7 +6707,7 @@ bool WrappedVulkan::Serialise_vkCmdDrawMeshTasksIndirectCount2EXT(
 
       AddEvent();
       action.customName = name + " end";
-      action.flags = ActionFlags::PopMarker;
+      action.flags = ActionFlags::MultiAction | ActionFlags::PopMarker;
       AddAction(action);
     }
   }
@@ -7048,7 +7054,7 @@ bool WrappedVulkan::Serialise_vkCmdDrawMeshTasksIndirect2EXT(SerialiserType &ser
       {
         AddEvent();
         action.customName = name + " end";
-        action.flags = ActionFlags::PopMarker;
+        action.flags = ActionFlags::MultiAction | ActionFlags::PopMarker;
         AddAction(action);
       }
     }
@@ -7458,7 +7464,7 @@ bool WrappedVulkan::Serialise_vkCmdDrawIndexedIndirectCount2KHR(
 
       AddEvent();
       action.customName = name + " end";
-      action.flags = ActionFlags::PopMarker;
+      action.flags = ActionFlags::MultiAction | ActionFlags::PopMarker;
       AddAction(action);
     }
   }
@@ -7761,7 +7767,7 @@ bool WrappedVulkan::Serialise_vkCmdDrawIndirectCount2KHR(SerialiserType &ser,
 
       AddEvent();
       action.customName = name + " end";
-      action.flags = ActionFlags::PopMarker;
+      action.flags = ActionFlags::MultiAction | ActionFlags::PopMarker;
       AddAction(action);
     }
   }

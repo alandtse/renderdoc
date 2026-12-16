@@ -37,7 +37,9 @@ enum class BuiltinShader
   CheckerboardFS,
   CheckerboardMultiviewFS,
   TexDisplayFS,
-  FixedColFS,
+  FixedColFloatFS,
+  FixedColUIntFS,
+  FixedColSIntFS,
   TextVS,
   TextFS,
   MeshVS,
@@ -54,7 +56,9 @@ enum class BuiltinShader
   TexRemap,
   PixelHistoryMSCopyCS,
   PixelHistoryMSCopyDepthCS,
-  PixelHistoryPrimIDFS,
+  PixelHistoryPrimIDFloatFS,
+  PixelHistoryPrimIDUIntFS,
+  PixelHistoryPrimIDSIntFS,
   ShaderDebugSampleVS,
   DiscardFS,
   HistogramCS,
@@ -115,6 +119,7 @@ public:
     return m_BuiltinShaderModules[(size_t)builtin][(size_t)baseType][(size_t)texType];
   }
   VkPipelineCache GetPipeCache() { return m_PipelineCache; }
+  Threading::CriticalSection &TempPipelineInfoLock() { return m_PipelineInfoLock; }
   void MakeGraphicsPipelineInfo(VkGraphicsPipelineCreateInfo &pipeCreateInfo, ResourceId pipeline);
   void MakeComputePipelineInfo(VkComputePipelineCreateInfo &pipeCreateInfo, ResourceId pipeline);
   void MakeShaderObjectInfo(VkShaderCreateInfoEXT &shadCreateInfo, ResourceId shader);
@@ -135,6 +140,8 @@ private:
   // combined pipeline layouts constructed out of independent set pipeline layouts, for use in a
   // single combined graphics pipeline create info
   std::map<ResourceId, VkPipelineLayout> m_CombinedPipeLayouts;
+
+  Threading::CriticalSection m_PipelineInfoLock;
 
   bytebuf m_PipeCacheBlob;
   VkPipelineCache m_PipelineCache = VK_NULL_HANDLE;

@@ -30,6 +30,8 @@
 RDOC_DEBUG_CONFIG(
     bool, Vulkan_Debug_VerboseCommandRecording, false,
     "Add verbose logging around recording and submission of command buffers in vulkan.");
+RDOC_DEBUG_CONFIG(bool, Vulkan_Debug_VerboseCommandReplay, false,
+                  "Add verbose logging around replay submission of command buffers in vulkan.");
 RDOC_EXTERN_CONFIG(bool, Vulkan_Hack_DisableRPNormalisation);
 
 struct DescriptorTemplateRefs
@@ -564,6 +566,9 @@ rdcarray<VkImageMemoryBarrier> WrappedVulkan::GetImplicitRenderPassBarriers(uint
     VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     VkImageMemoryBarrier barrierStencil = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
 
+    barrier.srcAccessMask = barrier.dstAccessMask = barrierStencil.srcAccessMask =
+        barrierStencil.dstAccessMask = VK_ACCESS_ALL_READ_BITS | VK_ACCESS_ALL_WRITE_BITS;
+
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrierStencil.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -1067,8 +1072,8 @@ void WrappedVulkan::ApplyRPLoadDiscards(VkCommandBuffer commandBuffer, VkRect2D 
         VkImageMemoryBarrier dstimBarrier = {
             VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
             NULL,
-            0,
-            0,
+            VK_ACCESS_2_TRANSFER_WRITE_BIT,
+            VK_ACCESS_2_TRANSFER_WRITE_BIT,
             VK_IMAGE_LAYOUT_UNDEFINED,
             VK_IMAGE_LAYOUT_GENERAL,
             VK_QUEUE_FAMILY_IGNORED,
@@ -1076,6 +1081,21 @@ void WrappedVulkan::ApplyRPLoadDiscards(VkCommandBuffer commandBuffer, VkRect2D 
             Unwrap(image),
             viewRange,
         };
+
+        if(viewRange.aspectMask & VK_IMAGE_ASPECT_COLOR_BIT)
+        {
+          dstimBarrier.srcAccessMask |=
+              VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+          dstimBarrier.dstAccessMask |=
+              VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        }
+        else
+        {
+          dstimBarrier.srcAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+          dstimBarrier.dstAccessMask |= VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                        VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        }
 
         DoPipelineBarrier(commandBuffer, 1, &dstimBarrier);
 
@@ -1543,6 +1563,8 @@ bool WrappedVulkan::Serialise_vkBeginCommandBuffer(SerialiserType &ser, VkComman
     m_BakedCmdBufferInfo[BakedCommandBuffer].imageStates.clear();
     m_BakedCmdBufferInfo[CommandBuffer].renderPassOpen =
         m_BakedCmdBufferInfo[BakedCommandBuffer].renderPassOpen = false;
+    m_BakedCmdBufferInfo[CommandBuffer].transformFeedbackOpen =
+        m_BakedCmdBufferInfo[BakedCommandBuffer].transformFeedbackOpen = false;
     m_BakedCmdBufferInfo[CommandBuffer].activeSubpass =
         m_BakedCmdBufferInfo[BakedCommandBuffer].activeSubpass = 0;
     m_BakedCmdBufferInfo[CommandBuffer].endBarriers.clear();
@@ -1619,11 +1641,9 @@ bool WrappedVulkan::Serialise_vkBeginCommandBuffer(SerialiserType &ser, VkComman
         }
         else if(submit->beginEvent <= m_LastEventID)
         {
-#if ENABLED(VERBOSE_PARTIAL_REPLAY)
-          RDCDEBUG("vkBegin - full re-record detected %u < %u <= %u, %s -> %s", it->baseEvent,
-                   it->baseEvent + length, m_LastEventID, ToStr(CommandBuffer).c_str(),
-                   ToStr(BakedCommandBuffer).c_str());
-#endif
+          if(Vulkan_Debug_VerboseCommandReplay())
+            RDCDEBUG("vkBegin - full re-record detected %u  <= %u, %s -> %s", submit->beginEvent,
+                     m_LastEventID, ToStr(CommandBuffer).c_str(), ToStr(BakedCommandBuffer).c_str());
 
           // this submission is completely within the range, so it should still be re-recorded
           rerecord = true;
@@ -1648,10 +1668,9 @@ bool WrappedVulkan::Serialise_vkBeginCommandBuffer(SerialiserType &ser, VkComman
           GetResourceManager()->WrapResource(BakedCommandBuffer, Unwrap(device), cmd);
         }
 
-#if ENABLED(VERBOSE_PARTIAL_REPLAY)
-        RDCDEBUG("vkBegin - re-recording %s -> %s into %s", ToStr(CommandBuffer).c_str(),
-                 ToStr(BakedCommandBuffer).c_str(), ToStr(GetResID(cmd)).c_str());
-#endif
+        if(Vulkan_Debug_VerboseCommandReplay())
+          RDCDEBUG("vkBegin - re-recording %s -> %s into %s", ToStr(CommandBuffer).c_str(),
+                   ToStr(BakedCommandBuffer).c_str(), ToStr(GetResID(cmd)).c_str());
 
         InsertCommandQueueFamily(GetResID(cmd), queueFamily);
 
@@ -1899,19 +1918,15 @@ bool WrappedVulkan::Serialise_vkEndCommandBuffer(SerialiserType &ser, VkCommandB
       {
         commandBuffer = RerecordCmdBuf(BakedCommandBuffer);
 
-#if ENABLED(VERBOSE_PARTIAL_REPLAY)
-        RDCDEBUG("Ending re-recorded command buffer for %s baked to %s as %s",
-                 ToStr(CommandBuffer).c_str(), ToStr(BakedCommandBuffer).c_str(),
-                 ToStr(GetResID(commandBuffer)).c_str());
-#endif
+        if(Vulkan_Debug_VerboseCommandReplay())
+          RDCDEBUG("Ending re-recorded command buffer for %s baked to %s as %s",
+                   ToStr(CommandBuffer).c_str(), ToStr(BakedCommandBuffer).c_str(),
+                   ToStr(GetResID(commandBuffer)).c_str());
 
         VulkanRenderState &renderstate = GetCmdRenderState();
 
         if(IsCommandBufferPartialPrimary(BakedCommandBuffer))
         {
-          if(!renderstate.xfbcounters.empty())
-            renderstate.EndTransformFeedback(this, commandBuffer);
-
           if(renderstate.IsConditionalRenderingEnabled())
             renderstate.EndConditionalRendering(commandBuffer);
         }
@@ -1966,11 +1981,6 @@ bool WrappedVulkan::Serialise_vkEndCommandBuffer(SerialiserType &ser, VkCommandB
             DoPipelineBarrier(commandBuffer, endBarriers.size(), endBarriers.data());
           }
         }
-
-        // also finish any nested markers we truncated and didn't finish
-        if(ObjDisp(commandBuffer)->CmdDebugMarkerEndEXT)
-          for(int i = 0; i < m_BakedCmdBufferInfo[BakedCommandBuffer].markerCount; i++)
-            ObjDisp(commandBuffer)->CmdDebugMarkerEndEXT(Unwrap(commandBuffer));
 
         if(m_ActionCallback)
           m_ActionCallback->PreEndCommandBuffer(commandBuffer);
@@ -2174,18 +2184,7 @@ bool WrappedVulkan::Serialise_vkCmdBeginRenderPass(SerialiserType &ser, VkComman
         {
           unwrappedInfo.renderPass = Unwrap(rpinfo.loadRPs[0]);
           unwrappedInfo.framebuffer = Unwrap(fbinfo.loadFBs[0]);
-
-          if(m_ReplayOptions.optimisation != ReplayOptimisationLevel::Fastest)
-          {
-            for(VkImageMemoryBarrier &barrier : imgBarriers)
-            {
-              if(barrier.oldLayout == VK_IMAGE_LAYOUT_UNDEFINED)
-                barrier.oldLayout = VK_IMAGE_LAYOUT_GENERAL;
-            }
-          }
         }
-
-        DoPipelineBarrier(commandBuffer, imgBarriers.size(), imgBarriers.data());
       }
 
       ActionFlags drawFlags = ActionFlags::PassBoundary | ActionFlags::BeginPass;
@@ -2737,8 +2736,6 @@ bool WrappedVulkan::Serialise_vkCmdBeginRenderPass2(SerialiserType &ser,
         {
           unwrappedInfo.renderPass = Unwrap(rpinfo.loadRPs[0]);
           unwrappedInfo.framebuffer = Unwrap(fbinfo.loadFBs[0]);
-
-          DoPipelineBarrier(commandBuffer, imgBarriers.size(), imgBarriers.data());
         }
       }
 
@@ -3306,6 +3303,10 @@ bool WrappedVulkan::Serialise_vkCmdBindPipeline(SerialiserType &ser, VkCommandBu
           }
 
           const VulkanCreationInfo::Pipeline &pipeInfo = m_CreationInfo.m_Pipeline[id];
+
+          if(m_ActionCallback && m_ActionCallback->ForceLoadRPPipes() &&
+             pipeInfo.subpass0pipe != VK_NULL_HANDLE)
+            pipeline = pipeInfo.subpass0pipe;
 
           // any static state from the pipeline invalidates any dynamic state previously bound
           for(uint32_t i = 0; i < VkDynamicCount; i++)
@@ -4427,8 +4428,11 @@ void WrappedVulkan::vkCmdPipelineBarrier(
       im[i] = pImageMemoryBarriers[i];
       im[i].image = Unwrap(im[i].image);
 
-      SanitiseDescriptorBufferImageLayout(im[i].newLayout);
-      SanitiseDescriptorBufferImageLayout(im[i].newLayout);
+      if(ForceBDA())
+      {
+        SanitiseForcedBDAImageLayout(im[i].newLayout);
+        SanitiseForcedBDAImageLayout(im[i].newLayout);
+      }
     }
 
     SERIALISE_TIME_CALL(ObjDisp(commandBuffer)
@@ -4679,8 +4683,12 @@ void WrappedVulkan::vkCmdPipelineBarrier2(VkCommandBuffer commandBuffer,
   for(uint32_t im = 0; im < unwrappedInfo->imageMemoryBarrierCount; im++)
   {
     VkImageMemoryBarrier2 &b = (VkImageMemoryBarrier2 &)unwrappedInfo->pImageMemoryBarriers[im];
-    SanitiseDescriptorBufferImageLayout(b.newLayout);
-    SanitiseDescriptorBufferImageLayout(b.newLayout);
+
+    if(ForceBDA())
+    {
+      SanitiseForcedBDAImageLayout(b.newLayout);
+      SanitiseForcedBDAImageLayout(b.newLayout);
+    }
   }
 
   SERIALISE_TIME_CALL(
@@ -4867,13 +4875,13 @@ void WrappedVulkan::vkCmdCopyQueryPoolResults(VkCommandBuffer commandBuffer, VkQ
       VkMemoryBarrier barrier = {
           VK_STRUCTURE_TYPE_MEMORY_BARRIER,
           NULL,
-          VK_ACCESS_TRANSFER_WRITE_BIT,
-          VK_ACCESS_TRANSFER_READ_BIT,
+          VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT,
+          VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT,
       };
       ObjDisp(commandBuffer)
           ->CmdPipelineBarrier(Unwrap(commandBuffer), VK_PIPELINE_STAGE_TRANSFER_BIT,
-                               VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, 0, 1, &barrier, 0, VK_NULL_HANDLE,
-                               0, VK_NULL_HANDLE);
+                               VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 1, &barrier, 0, VK_NULL_HANDLE, 0,
+                               VK_NULL_HANDLE);
 
       const bool hasAvailability = (flags & VK_QUERY_RESULT_WITH_AVAILABILITY_BIT) > 0;
       const VkDeviceSize resultSize = is64bit ? sizeof(uint64_t) : sizeof(uint32_t);
@@ -4941,10 +4949,23 @@ bool WrappedVulkan::Serialise_vkCmdBeginQuery(SerialiserType &ser, VkCommandBuff
         commandBuffer = RerecordCmdBuf(m_LastCmdBufferID);
       else
         commandBuffer = VK_NULL_HANDLE;
+
+      // don't replay querys as part of an onlydraw replay
+      if(m_FirstEventID == m_LastEventID)
+        commandBuffer = VK_NULL_HANDLE;
     }
 
     if(commandBuffer != VK_NULL_HANDLE)
+    {
+      // we leave queries (that we don't know their state of) with valid results so we don't try to
+      // copy from uninitialised queries from previous frames. This means before begin, we must reset the query
+      ObjDisp(commandBuffer)->CmdResetQueryPool(Unwrap(commandBuffer), Unwrap(queryPool), query, 1);
+
+      m_ResetQueries.push_back({queryPool, query, 1});
+      m_BegunQueries.push_back({queryPool, query, 1});
+
       ObjDisp(commandBuffer)->CmdBeginQuery(Unwrap(commandBuffer), Unwrap(queryPool), query, flags);
+    }
   }
 
   return true;
@@ -4990,9 +5011,20 @@ bool WrappedVulkan::Serialise_vkCmdEndQuery(SerialiserType &ser, VkCommandBuffer
 
     if(IsActiveReplaying(m_State))
     {
-      if(InRerecordRange(m_LastCmdBufferID))
+      // even outside of the re-record range, end queries at the 'correct' time if we did their
+      // begin. This is similar to how we still replay renderpass ends but with queries we don't
+      // want to defer this to end of command buffer time
+      if(InRerecordRange(m_LastCmdBufferID) || m_BegunQueries.contains({queryPool, query, 1}))
+      {
         commandBuffer = RerecordCmdBuf(m_LastCmdBufferID);
+      }
       else
+      {
+        commandBuffer = VK_NULL_HANDLE;
+      }
+
+      // don't replay querys as part of an onlydraw replay
+      if(m_FirstEventID == m_LastEventID)
         commandBuffer = VK_NULL_HANDLE;
     }
 
@@ -5286,10 +5318,9 @@ bool WrappedVulkan::Serialise_vkCmdExecuteCommands(SerialiserType &ser, VkComman
         // command buffer
         if(!IsCommandBufferPartial(m_LastCmdBufferID))
         {
-#if ENABLED(VERBOSE_PARTIAL_REPLAY)
-          RDCDEBUG("Fully re-recording non-partial execute in command buffer %s for %s",
-                   ToStr(GetResID(commandBuffer)).c_str(), ToStr(m_LastCmdBufferID).c_str());
-#endif
+          if(Vulkan_Debug_VerboseCommandReplay())
+            RDCDEBUG("Fully re-recording non-partial execute in command buffer %s for %s",
+                     ToStr(GetResID(commandBuffer)).c_str(), ToStr(m_LastCmdBufferID).c_str());
           fullRecord = true;
         }
 
@@ -5317,21 +5348,18 @@ bool WrappedVulkan::Serialise_vkCmdExecuteCommands(SerialiserType &ser, VkComman
         }
         else if(m_FirstEventID == m_LastEventID)
         {
-#if ENABLED(VERBOSE_PARTIAL_REPLAY)
-          RDCDEBUG("ExecuteCommands no OnlyDraw %u", m_FirstEventID);
-#endif
+          if(Vulkan_Debug_VerboseCommandReplay())
+            RDCDEBUG("ExecuteCommands no OnlyDraw %u", m_FirstEventID);
         }
         else if(m_LastEventID <= startEID && !fullRecord)
         {
-#if ENABLED(VERBOSE_PARTIAL_REPLAY)
-          RDCDEBUG("ExecuteCommands no replay %u == %u", m_LastEventID, startEID);
-#endif
+          if(Vulkan_Debug_VerboseCommandReplay())
+            RDCDEBUG("ExecuteCommands no replay %u == %u", m_LastEventID, startEID);
         }
         else
         {
-#if ENABLED(VERBOSE_PARTIAL_REPLAY)
-          RDCDEBUG("ExecuteCommands re-recording from %u", startEID);
-#endif
+          if(Vulkan_Debug_VerboseCommandReplay())
+            RDCDEBUG("ExecuteCommands re-recording from %u", startEID);
 
           uint32_t eid = startEID;
 
@@ -5345,18 +5373,19 @@ bool WrappedVulkan::Serialise_vkCmdExecuteCommands(SerialiserType &ser, VkComman
             // so it matches up to baseEvent
             eid++;
 
-#if ENABLED(VERBOSE_PARTIAL_REPLAY)
             uint32_t end = eid + m_BakedCmdBufferInfo[cmdid].eventCount;
-#endif
 
             if(eid <= m_LastEventID || fullRecord)
             {
               VkCommandBuffer cmd = RerecordCmdBuf(cmdid);
-#if ENABLED(VERBOSE_PARTIAL_REPLAY)
-              ResourceId rerecord = GetResID(cmd);
-              RDCDEBUG("ExecuteCommands re-recorded replay of %s, using %s (%u -> %u <= %u)",
-                       ToStr(cmdid).c_str(), ToStr(rerecord).c_str(), eid, end, m_LastEventID);
-#endif
+              if(Vulkan_Debug_VerboseCommandReplay())
+              {
+                ResourceId rerecord = GetResID(cmd);
+                RDCDEBUG("ExecuteCommands re-recorded replay of %s, using %s (%u -> %u <= %u)",
+                         ToStr(cmdid).c_str(), ToStr(rerecord).c_str(), eid, end, m_LastEventID);
+                (void)end;
+              }
+
               rerecordedCmds.push_back(Unwrap(cmd));
 
               ImageState::Merge(m_BakedCmdBufferInfo[m_LastCmdBufferID].imageStates,
@@ -5364,9 +5393,8 @@ bool WrappedVulkan::Serialise_vkCmdExecuteCommands(SerialiserType &ser, VkComman
             }
             else
             {
-#if ENABLED(VERBOSE_PARTIAL_REPLAY)
-              RDCDEBUG("not executing %s", ToStr(cmdid).c_str());
-#endif
+              if(Vulkan_Debug_VerboseCommandReplay())
+                RDCDEBUG("not executing %s", ToStr(cmdid).c_str());
             }
 
             // 1 extra to account for the virtual end command buffer label (begin is accounted for
@@ -5374,10 +5402,9 @@ bool WrappedVulkan::Serialise_vkCmdExecuteCommands(SerialiserType &ser, VkComman
             eid += 1 + m_BakedCmdBufferInfo[cmdid].eventCount;
           }
 
-#if ENABLED(VERBOSE_PARTIAL_REPLAY)
-          RDCDEBUG("executing %zu commands in %s", rerecordedCmds.size(),
-                   ToStr(GetResID(commandBuffer)).c_str());
-#endif
+          if(Vulkan_Debug_VerboseCommandReplay())
+            RDCDEBUG("executing %zu commands in %s", rerecordedCmds.size(),
+                     ToStr(GetResID(commandBuffer)).c_str());
 
           if(!rerecordedCmds.empty())
           {
@@ -5504,7 +5531,8 @@ bool WrappedVulkan::Serialise_vkCmdDebugMarkerBeginEXT(SerialiserType &ser,
 
         m_BakedCmdBufferInfo[m_LastCmdBufferID].markerCount++;
 
-        if(ObjDisp(commandBuffer)->CmdDebugMarkerBeginEXT)
+        // don't bother doing any marker stuff if we're doing an OnlyDraw replay
+        if(m_FirstEventID != m_LastEventID && ObjDisp(commandBuffer)->CmdDebugMarkerBeginEXT)
           ObjDisp(commandBuffer)->CmdDebugMarkerBeginEXT(Unwrap(commandBuffer), &Marker);
       }
     }
@@ -5578,10 +5606,10 @@ bool WrappedVulkan::Serialise_vkCmdDebugMarkerEndEXT(SerialiserType &ser,
       {
         commandBuffer = RerecordCmdBuf(m_LastCmdBufferID);
 
-        int &markerCount = m_BakedCmdBufferInfo[m_LastCmdBufferID].markerCount;
-        markerCount = RDCMAX(0, markerCount - 1);
+        m_BakedCmdBufferInfo[m_LastCmdBufferID].markerCount--;
 
-        if(ObjDisp(commandBuffer)->CmdDebugMarkerEndEXT)
+        // don't bother doing any marker stuff if we're doing an OnlyDraw replay
+        if(m_FirstEventID != m_LastEventID && ObjDisp(commandBuffer)->CmdDebugMarkerEndEXT)
           ObjDisp(commandBuffer)->CmdDebugMarkerEndEXT(Unwrap(commandBuffer));
       }
     }
@@ -6363,7 +6391,8 @@ bool WrappedVulkan::Serialise_vkCmdBeginDebugUtilsLabelEXT(SerialiserType &ser,
 
         m_BakedCmdBufferInfo[m_LastCmdBufferID].markerCount++;
 
-        if(ObjDisp(commandBuffer)->CmdBeginDebugUtilsLabelEXT)
+        // don't bother doing any marker stuff if we're doing an OnlyDraw replay
+        if(m_FirstEventID != m_LastEventID && ObjDisp(commandBuffer)->CmdBeginDebugUtilsLabelEXT)
           ObjDisp(commandBuffer)->CmdBeginDebugUtilsLabelEXT(Unwrap(commandBuffer), &Label);
       }
     }
@@ -6437,10 +6466,10 @@ bool WrappedVulkan::Serialise_vkCmdEndDebugUtilsLabelEXT(SerialiserType &ser,
       {
         commandBuffer = RerecordCmdBuf(m_LastCmdBufferID);
 
-        int &markerCount = m_BakedCmdBufferInfo[m_LastCmdBufferID].markerCount;
-        markerCount = RDCMAX(0, markerCount - 1);
+        m_BakedCmdBufferInfo[m_LastCmdBufferID].markerCount--;
 
-        if(ObjDisp(commandBuffer)->CmdEndDebugUtilsLabelEXT)
+        // don't bother doing any marker stuff if we're doing an OnlyDraw replay
+        if(m_FirstEventID != m_LastEventID && ObjDisp(commandBuffer)->CmdEndDebugUtilsLabelEXT)
           ObjDisp(commandBuffer)->CmdEndDebugUtilsLabelEXT(Unwrap(commandBuffer));
       }
     }
@@ -6724,6 +6753,8 @@ bool WrappedVulkan::Serialise_vkCmdBeginTransformFeedbackEXT(
         }
       }
 
+      m_BakedCmdBufferInfo[m_LastCmdBufferID].transformFeedbackOpen = true;
+
       ObjDisp(commandBuffer)
           ->CmdBeginTransformFeedbackEXT(Unwrap(commandBuffer), firstBuffer, bufferCount,
                                          UnwrapArray(pCounterBuffers, bufferCount),
@@ -6800,6 +6831,20 @@ bool WrappedVulkan::Serialise_vkCmdEndTransformFeedbackEXT(
         renderstate.xfbcounters.clear();
       }
 
+      // we don't resume XFB for an only draw so don't try to end it
+      if(m_FirstEventID == m_LastEventID)
+        return true;
+
+      ObjDisp(commandBuffer)
+          ->CmdEndTransformFeedbackEXT(Unwrap(commandBuffer), firstBuffer, bufferCount,
+                                       UnwrapArray(pCounterBuffers, bufferCount),
+                                       pCounterBufferOffsets);
+    }
+    else if(m_BakedCmdBufferInfo[m_LastCmdBufferID].transformFeedbackOpen)
+    {
+      m_BakedCmdBufferInfo[m_LastCmdBufferID].transformFeedbackOpen = false;
+
+      commandBuffer = RerecordCmdBuf(m_LastCmdBufferID);
       ObjDisp(commandBuffer)
           ->CmdEndTransformFeedbackEXT(Unwrap(commandBuffer), firstBuffer, bufferCount,
                                        UnwrapArray(pCounterBuffers, bufferCount),
@@ -6871,11 +6916,24 @@ bool WrappedVulkan::Serialise_vkCmdBeginQueryIndexedEXT(SerialiserType &ser,
         commandBuffer = RerecordCmdBuf(m_LastCmdBufferID);
       else
         commandBuffer = VK_NULL_HANDLE;
+
+      // don't replay querys as part of an onlydraw replay
+      if(m_FirstEventID == m_LastEventID)
+        commandBuffer = VK_NULL_HANDLE;
     }
 
     if(commandBuffer != VK_NULL_HANDLE)
+    {
+      // we leave queries (that we don't know their state of) with valid results so we don't try to
+      // copy from uninitialised queries from previous frames. This means before begin, we must reset the query
+      ObjDisp(commandBuffer)->CmdResetQueryPool(Unwrap(commandBuffer), Unwrap(queryPool), query, 1);
+
+      m_ResetQueries.push_back({queryPool, query, 1});
+      m_BegunQueries.push_back({queryPool, query, 1});
+
       ObjDisp(commandBuffer)
           ->CmdBeginQueryIndexedEXT(Unwrap(commandBuffer), Unwrap(queryPool), query, flags, index);
+    }
   }
 
   return true;
@@ -6926,9 +6984,20 @@ bool WrappedVulkan::Serialise_vkCmdEndQueryIndexedEXT(SerialiserType &ser,
 
     if(IsActiveReplaying(m_State))
     {
-      if(InRerecordRange(m_LastCmdBufferID))
+      // even outside of the re-record range, end queries at the 'correct' time if we did their
+      // begin. This is similar to how we still replay renderpass ends but with queries we don't
+      // want to defer this to end of command buffer time
+      if(InRerecordRange(m_LastCmdBufferID) || m_BegunQueries.contains({queryPool, query, 1}))
+      {
         commandBuffer = RerecordCmdBuf(m_LastCmdBufferID);
+      }
       else
+      {
+        commandBuffer = VK_NULL_HANDLE;
+      }
+
+      // don't replay querys as part of an onlydraw replay
+      if(m_FirstEventID == m_LastEventID)
         commandBuffer = VK_NULL_HANDLE;
     }
 
@@ -10176,6 +10245,8 @@ bool WrappedVulkan::Serialise_vkCmdBeginTransformFeedback2EXT(
                            renderstate.xfbcounters[i].offs);
       }
 
+      m_BakedCmdBufferInfo[m_LastCmdBufferID].transformFeedbackOpen = true;
+
       ObjDisp(commandBuffer)
           ->CmdBeginTransformFeedback2EXT(Unwrap(commandBuffer), firstCounterRange,
                                           counterRangeCount, pCounterInfos);
@@ -10314,6 +10385,19 @@ bool WrappedVulkan::Serialise_vkCmdEndTransformFeedback2EXT(
         renderstate.xfbcounters.clear();
       }
 
+      // we don't resume XFB for an only draw so don't try to end it
+      if(m_FirstEventID == m_LastEventID)
+        return true;
+
+      ObjDisp(commandBuffer)
+          ->CmdEndTransformFeedback2EXT(Unwrap(commandBuffer), firstCounterRange, counterRangeCount,
+                                        pCounterInfos);
+    }
+    else if(m_BakedCmdBufferInfo[m_LastCmdBufferID].transformFeedbackOpen)
+    {
+      m_BakedCmdBufferInfo[m_LastCmdBufferID].transformFeedbackOpen = false;
+
+      commandBuffer = RerecordCmdBuf(m_LastCmdBufferID);
       ObjDisp(commandBuffer)
           ->CmdEndTransformFeedback2EXT(Unwrap(commandBuffer), firstCounterRange, counterRangeCount,
                                         pCounterInfos);

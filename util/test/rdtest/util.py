@@ -35,6 +35,7 @@ _temp_dir = os.path.realpath('tmp')
 _test_name = 'Unknown_Test'
 _demos_bin = os.path.realpath('demos_x64')
 _demos_timeout = None
+_strict_validation = False
 
 
 def set_root_dir(path: str):
@@ -128,6 +129,11 @@ def set_demos_timeout(timeout: int):
     _demos_timeout = timeout
 
 
+def set_strict_validation(validation: bool):
+    global _strict_validation
+    _strict_validation = validation
+
+
 def set_current_test(name: str):
     global _test_name
     _test_name = name
@@ -171,6 +177,10 @@ def get_demos_binary():
 
 def get_demos_timeout():
     return _demos_timeout
+
+
+def get_strict_validation():
+    return _strict_validation
 
 
 def get_tmp_path(name: str, test = ""):
@@ -370,7 +380,10 @@ def run_demo_blocking(args: List[str], timeout=100):
     :return: stdout, on Android this includes stripping of logcat prefixes
     """
     if get_remote_server() is None:
-        raw = subprocess.run([get_demos_binary()] + args, stdout=subprocess.PIPE).stdout
+        creationflags = 0
+        if os.name == 'nt' or 'Windows' in platform.platform():
+            creationflags = subprocess.CREATE_NO_WINDOW
+        raw = subprocess.run([get_demos_binary()] + args, stdout=subprocess.PIPE, creationflags=creationflags).stdout
         return str(raw, 'utf-8')
 
     return get_remote_server().run_demos(args, timeout)

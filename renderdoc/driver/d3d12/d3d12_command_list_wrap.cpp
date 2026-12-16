@@ -69,9 +69,6 @@ bool WrappedID3D12GraphicsCommandList::Serialise_Close(SerialiserType &ser)
 
         BakedCmdListInfo &bakedInfo = m_Cmd->m_BakedCmdListInfo[BakedCommandList];
 
-        for(int i = 0; i < bakedInfo.markerCount; i++)
-          D3D12MarkerRegion::End(list);
-
         for(BakedCmdListInfo::OutstandingQuery &q : bakedInfo.m_OutstandingQueries)
           Unwrap(list)->EndQuery(Unwrap(q.heap), q.Type, q.Index);
 
@@ -3053,7 +3050,9 @@ bool WrappedID3D12GraphicsCommandList::Serialise_BeginEvent(SerialiserType &ser,
       if(!loading)
         m_Cmd->m_BakedCmdListInfo[m_Cmd->m_LastCmdListID].markerCount++;
 
-      D3D12MarkerRegion::Begin(list, MarkerText);
+      // don't bother doing any marker stuff if we're doing an OnlyDraw replay
+      if(m_Cmd->m_FirstEventID != m_Cmd->m_LastEventID)
+        D3D12MarkerRegion::Begin(list, MarkerText);
 
       if(loading)
       {
@@ -3112,12 +3111,11 @@ bool WrappedID3D12GraphicsCommandList::Serialise_EndEvent(SerialiserType &ser)
                                                   : (ID3D12GraphicsCommandListX *)pCommandList;
 
       if(!loading)
-      {
-        int &markerCount = m_Cmd->m_BakedCmdListInfo[m_Cmd->m_LastCmdListID].markerCount;
-        markerCount = RDCMAX(0, markerCount - 1);
-      }
+        m_Cmd->m_BakedCmdListInfo[m_Cmd->m_LastCmdListID].markerCount--;
 
-      D3D12MarkerRegion::End(list);
+      // don't bother doing any marker stuff if we're doing an OnlyDraw replay
+      if(m_Cmd->m_FirstEventID != m_Cmd->m_LastEventID)
+        D3D12MarkerRegion::End(list);
 
       if(loading)
       {
@@ -4306,6 +4304,9 @@ bool WrappedID3D12GraphicsCommandList::Serialise_ExecuteIndirect(
             Unwrap(list)->ExecuteIndirect(Unwrap(pCommandSignature), countToReplay, argBuffer,
                                           argOffset, NULL, 0);
         }
+
+        cmdInfo.ImplicitPromotion(m_pDevice, pArgumentBuffer, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+        cmdInfo.ImplicitPromotion(m_pDevice, pCountBuffer, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
       }
 
       // executes skip the event ID past the whole thing
@@ -4437,11 +4438,14 @@ bool WrappedID3D12GraphicsCommandList::Serialise_ExecuteIndirect(
         m_Cmd->AddEvent();
         ActionDescription action;
         action.customName = "ExecuteIndirect()";
-        action.flags = ActionFlags::PopMarker;
+        action.flags = ActionFlags::MultiAction | ActionFlags::PopMarker;
         m_Cmd->AddAction(action);
       }
       // the spec says that any root arguments and VB/IBs set are reset to 0
       ResetExecuteIndirectStates(pCommandSignature);
+
+      cmdInfo.ImplicitPromotion(m_pDevice, pArgumentBuffer, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+      cmdInfo.ImplicitPromotion(m_pDevice, pCountBuffer, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
     }
   }
 
@@ -5153,6 +5157,20 @@ bool WrappedID3D12GraphicsCommandList::Serialise_CopyTextureRegion(
           eventNode.AddResourceUsage(liveSrc, ResourceUsage::CopySrc);
           eventNode.AddResourceUsage(liveDst, ResourceUsage::CopyDst);
         }
+      }
+
+      {
+        BakedCmdListInfo &cmdInfo = m_Cmd->m_BakedCmdListInfo[m_Cmd->m_LastCmdListID];
+
+        cmdInfo.ImplicitPromotion(m_pDevice, dst.pResource, D3D12_RESOURCE_STATE_COPY_DEST);
+        cmdInfo.ImplicitPromotion(m_pDevice, src.pResource, D3D12_RESOURCE_STATE_COPY_SOURCE);
+      }
+
+      {
+        BakedCmdListInfo &cmdInfo = m_Cmd->m_BakedCmdListInfo[GetResID(list)];
+
+        cmdInfo.ImplicitPromotion(m_pDevice, dst.pResource, D3D12_RESOURCE_STATE_COPY_DEST);
+        cmdInfo.ImplicitPromotion(m_pDevice, src.pResource, D3D12_RESOURCE_STATE_COPY_SOURCE);
       }
     }
   }

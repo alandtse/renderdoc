@@ -322,18 +322,39 @@ void D3D11GraphicsTest::PostDeviceCreate()
     }
   }
 
-  if(breakOnDebug)
+  if(debugDevice)
   {
-    ID3D11InfoQueuePtr info = dev;
-    info->SetBreakOnSeverity(D3D11_MESSAGE_SEVERITY_CORRUPTION, TRUE);
-    info->SetBreakOnSeverity(D3D11_MESSAGE_SEVERITY_ERROR, TRUE);
-    info->SetBreakOnSeverity(D3D11_MESSAGE_SEVERITY_WARNING, TRUE);
+    ID3D11InfoQueuePtr info;
+
+    // get real info queue if we're running through RenderDoc
+    static const GUID unwrappedID3D11InfoQueue__uuid = {
+        0x3fc4e618, 0x3f70, 0x452a, {0x8b, 0x8f, 0xa7, 0x3a, 0xcc, 0xb5, 0x8e, 0x3d}};
+
+    dev.QueryInterface(unwrappedID3D11InfoQueue__uuid, &info);
+
+    if(info == NULL)
+      info = dev;
+
+    if(breakOnDebug)
+    {
+      info->SetBreakOnSeverity(D3D11_MESSAGE_SEVERITY_CORRUPTION, TRUE);
+      info->SetBreakOnSeverity(D3D11_MESSAGE_SEVERITY_ERROR, TRUE);
+      info->SetBreakOnSeverity(D3D11_MESSAGE_SEVERITY_WARNING, TRUE);
+    }
 
     D3D11_INFO_QUEUE_FILTER filter = {};
     filter.DenyList.NumIDs = (UINT)mutedMessages.size();
     filter.DenyList.pIDList = mutedMessages.data();
 
-    info->PushStorageFilter(&filter);
+    info->PushCopyOfStorageFilter();
+    info->AddStorageFilterEntries(&filter);
+  }
+
+  if(rdoc)
+  {
+    for(uint32_t i = 0; i < mutedMessages.size(); i++)
+      rdoc->SetObjectAnnotation(dev, dev, ("__rd.debugmute." + std::to_string(i)).c_str(),
+                                eRENDERDOC_Int32, 0, RDAnnotationHelper((int32_t)mutedMessages[i]));
   }
 
   dev1 = dev;
@@ -386,16 +407,24 @@ void D3D11GraphicsTest::Shutdown()
   swap = NULL;
   defaultLayout = NULL;
 
+  depthState = NULL;
+  rastState = NULL;
+
   bbTex = NULL;
   bbRTV = NULL;
 
   annot = NULL;
+  ctx4 = NULL;
+  ctx3 = NULL;
   ctx2 = NULL;
   ctx1 = NULL;
   ctx = NULL;
 
   dev1 = NULL;
   dev2 = NULL;
+  dev3 = NULL;
+  dev4 = NULL;
+  dev5 = NULL;
   dev = NULL;
 
   swapBlitVS = NULL;
@@ -405,6 +434,11 @@ void D3D11GraphicsTest::Shutdown()
   DefaultTriPS = NULL;
 
   DefaultTriVB = NULL;
+
+  fact = NULL;
+
+  factory = NULL;
+  adapters.clear();
 
   PFN_GET_DEBUG_INTERFACE1 getDebug =
       (PFN_GET_DEBUG_INTERFACE1)GetProcAddress(dxgi, "DXGIGetDebugInterface1");
@@ -592,6 +626,7 @@ D3D11_RASTERIZER_DESC D3D11GraphicsTest::GetRasterState()
   if(state)
   {
     state->GetDesc(&ret);
+    state->Release();
     return ret;
   }
 
@@ -611,9 +646,6 @@ D3D11_RASTERIZER_DESC D3D11GraphicsTest::GetRasterState()
 
 void D3D11GraphicsTest::SetRasterState(const D3D11_RASTERIZER_DESC &desc)
 {
-  ID3D11RasterizerState *state = NULL;
-  ctx->RSGetState(&state);
-
   rastState = NULL;
   dev->CreateRasterizerState(&desc, &rastState);
 
@@ -631,6 +663,7 @@ D3D11_DEPTH_STENCIL_DESC D3D11GraphicsTest::GetDepthState()
   if(state)
   {
     state->GetDesc(&ret);
+    state->Release();
     return ret;
   }
 
@@ -657,6 +690,8 @@ void D3D11GraphicsTest::SetDepthState(const D3D11_DEPTH_STENCIL_DESC &desc)
   ID3D11DepthStencilState *state = NULL;
   UINT ref = 0;
   ctx->OMGetDepthStencilState(&state, &ref);
+  if(state)
+    state->Release();
 
   depthState = NULL;
   dev->CreateDepthStencilState(&desc, &depthState);
@@ -669,6 +704,8 @@ void D3D11GraphicsTest::SetStencilRef(UINT ref)
   ID3D11DepthStencilState *state = NULL;
   UINT dummy = 0;
   ctx->OMGetDepthStencilState(&state, &dummy);
+  if(state)
+    state->Release();
 
   ctx->OMSetDepthStencilState(state, ref);
 }

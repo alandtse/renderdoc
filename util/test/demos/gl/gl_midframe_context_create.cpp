@@ -122,7 +122,7 @@ void main()
         delete win2;
       }
 
-      win2 = MakeWindow(256, 256, NULL);
+      win2 = MakeWindow(256, 256, "win2");
       ctx2 = MakeContext(win2, NULL);
 
       ActivateContext(win2, ctx2);
@@ -134,6 +134,12 @@ void main()
       glDrawElements(GL_TRIANGLES, 3, GL_UNSIGNED_INT, NULL);
 
       Present();
+    }
+
+    if(win2)
+    {
+      DestroyContext(ctx2);
+      delete win2;
     }
 
     return 0;

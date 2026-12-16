@@ -98,8 +98,10 @@ static void MakeSubpassLoadRP(RPCreateInfo &info, const RPCreateInfo *origInfo, 
   for(uint32_t i = 0; i < origInfo->dependencyCount; i++)
   {
     // if this dependency is a self-dependency for the target subpass, keep it
-    if(origInfo->pDependencies[i].srcSubpass == origInfo->pDependencies[i].dstSubpass &&
-       origInfo->pDependencies[i].srcSubpass == s)
+    // also if it's an external dependency, keep it
+    if((origInfo->pDependencies[i].srcSubpass == origInfo->pDependencies[i].dstSubpass &&
+        origInfo->pDependencies[i].srcSubpass == s) ||
+       origInfo->pDependencies[i].srcSubpass == ~0U || origInfo->pDependencies[i].dstSubpass == ~0U)
     {
       uint32_t d = info.dependencyCount;
       info.dependencyCount++;
@@ -110,9 +112,10 @@ static void MakeSubpassLoadRP(RPCreateInfo &info, const RPCreateInfo *origInfo, 
 
       // set the srcSubpass/dstSubpass to 0 since we're rewriting this renderpass to contain one
       // subpass only
-      RDCEraseEl(info.pDependencies[d].srcSubpass);
-      RDCEraseEl(info.pDependencies[d].dstSubpass);
-      break;
+      if(info.pDependencies[d].srcSubpass != ~0U)
+        RDCEraseEl(info.pDependencies[d].srcSubpass);
+      if(info.pDependencies[d].dstSubpass != ~0U)
+        RDCEraseEl(info.pDependencies[d].dstSubpass);
     }
   }
 
@@ -470,10 +473,6 @@ void WrappedVulkan::vkFreeCommandBuffers(VkDevice device, VkCommandPool commandP
       continue;
 
     WrappedVkDispRes *wrapped = (WrappedVkDispRes *)GetWrapped(pCommandBuffers[c]);
-
-#if ENABLED(VERBOSE_PARTIAL_REPLAY)
-    RDCLOG("vkFreeCommandBuffers(%s)", ToStr(wrapped->id).c_str());
-#endif
 
     VkCommandBuffer unwrapped = wrapped->real.As<VkCommandBuffer>();
 
@@ -887,29 +886,8 @@ void WrappedVulkan::PatchAttachment(VkFramebufferAttachmentImageInfo *att, VkFor
   VkImageUsageFlags2KHR usage = GetImageUsageFlags(att);
   VkImageCreateFlags2KHR flags = GetImageCreateFlags(att);
 
-  // this matches the mutations we do to images, so see vkCreateImage
-  usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-  usage |= VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+  // this matches the mutations we do to image views, so see vkCreateImageView
   usage &= ~VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT;
-
-  if(IsYUVFormat(imgFormat))
-    flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-
-  if(samples != VK_SAMPLE_COUNT_1_BIT)
-  {
-    usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
-    flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
-
-    if(!IsDepthOrStencilFormat(imgFormat))
-    {
-      if(GetDebugManager() && GetShaderCache()->IsBuffer2MSSupported())
-        usage |= VK_IMAGE_USAGE_STORAGE_BIT;
-    }
-    else
-    {
-      usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-    }
-  }
 
   flags &= ~VK_IMAGE_CREATE_SUBSAMPLED_BIT_EXT;
 
@@ -1325,6 +1303,9 @@ bool WrappedVulkan::Serialise_vkCreateRenderPass(SerialiserType &ser, VkDevice d
           {
             ResourceId loadRPid =
                 GetResourceManager()->WrapResource(ResourceId(), Unwrap(device), rpinfo.loadRPs[s]);
+
+            NameVulkanObject(rpinfo.loadRPs[s], StringFormat::Fmt("loadRP for %s subpass %u",
+                                                                  ToStr(RenderPass).c_str(), s));
           }
         }
 
@@ -1355,8 +1336,12 @@ VkResult WrappedVulkan::vkCreateRenderPass(VkDevice device, const VkRenderPassCr
     for(uint32_t a = 0; a < patchedCreateInfo.attachmentCount; a++)
     {
       VkAttachmentDescription &att = (VkAttachmentDescription &)patchedCreateInfo.pAttachments[a];
-      SanitiseDescriptorBufferImageLayout(att.initialLayout);
-      SanitiseDescriptorBufferImageLayout(att.finalLayout);
+
+      if(ForceBDA())
+      {
+        SanitiseForcedBDAImageLayout(att.initialLayout);
+        SanitiseForcedBDAImageLayout(att.finalLayout);
+      }
     }
   }
 
@@ -1615,8 +1600,12 @@ VkResult WrappedVulkan::vkCreateRenderPass2(VkDevice device,
     for(uint32_t a = 0; a < patchedCreateInfo.attachmentCount; a++)
     {
       VkAttachmentDescription2 &att = (VkAttachmentDescription2 &)patchedCreateInfo.pAttachments[a];
-      SanitiseDescriptorBufferImageLayout(att.initialLayout);
-      SanitiseDescriptorBufferImageLayout(att.finalLayout);
+
+      if(ForceBDA())
+      {
+        SanitiseForcedBDAImageLayout(att.initialLayout);
+        SanitiseForcedBDAImageLayout(att.finalLayout);
+      }
     }
   }
 

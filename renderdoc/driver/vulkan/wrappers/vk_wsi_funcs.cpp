@@ -281,7 +281,7 @@ VkResult WrappedVulkan::vkGetSwapchainImagesKHR(VkDevice device, VkSwapchainKHR 
 
     VkResourceRecord *swapRecord = GetRecord(swapchain);
 
-    const bool fakeBackbuffers = AccelerationStructures() || DescriptorBuffers();
+    const bool fakeBackbuffers = ForceBDA();
 
     for(uint32_t i = 0; i < numImages; i++)
     {
@@ -385,7 +385,7 @@ bool WrappedVulkan::Serialise_vkCreateSwapchainKHR(SerialiserType &ser, VkDevice
   rdcarray<uint64_t> imageMemOffsets;
   uint64_t opaqueMemAddress = 0;
 
-  const bool fakeBackbuffers = AccelerationStructures() || DescriptorBuffers();
+  const bool fakeBackbuffers = ForceBDA();
 
   if(IsCaptureMode(m_State) && fakeBackbuffers)
   {
@@ -580,6 +580,7 @@ bool WrappedVulkan::Serialise_vkCreateSwapchainKHR(SerialiserType &ser, VkDevice
       iminfo.extent.depth = 1;
       iminfo.mipLevels = 1;
       iminfo.arrayLayers = CreateInfo.imageArrayLayers;
+      iminfo.usage = (VkImageUsageFlagBits2KHR)CreateInfo.imageUsage;
       iminfo.creationFlags =
           TextureCategory::ShaderRead | TextureCategory::ColorTarget | TextureCategory::SwapBuffer;
       iminfo.cube = false;
@@ -628,7 +629,7 @@ void WrappedVulkan::WrapAndProcessCreatedSwapchain(VkDevice device,
 
     swapInfo.images.resize(numSwapImages);
 
-    const bool fakeBackbuffers = AccelerationStructures() || DescriptorBuffers();
+    const bool fakeBackbuffers = ForceBDA();
 
     // create fake images and memory if we're using descriptor buffers so that the user's handles
     // that views and descriptors are created from are replayable
@@ -668,6 +669,10 @@ void WrappedVulkan::WrapAndProcessCreatedSwapchain(VkDevice device,
                                            &swapInfo.images[i].userSwapImage);
         CHECK_VKR(this, vkr);
 
+        NameVulkanObject(swapInfo.imageMemory,
+                         StringFormat::Fmt("Swapchain %s Fake Image %u",
+                                           ToStr(record->GetResourceID()).c_str(), i));
+
         if(vkr != VK_SUCCESS)
         {
           RDCERR("Failed creating fake backbuffer textures, VkResult: %s", ToStr(vkr).c_str());
@@ -701,6 +706,10 @@ void WrappedVulkan::WrapAndProcessCreatedSwapchain(VkDevice device,
 
       vkr = ObjDisp(device)->AllocateMemory(Unwrap(device), &allocInfo, NULL, &swapInfo.imageMemory);
       CHECK_VKR(this, vkr);
+
+      NameVulkanObject(
+          swapInfo.imageMemory,
+          StringFormat::Fmt("Swapchain %s Fake Memory", ToStr(record->GetResourceID()).c_str()));
 
       if(vkr != VK_SUCCESS)
       {
@@ -773,6 +782,9 @@ void WrappedVulkan::WrapAndProcessCreatedSwapchain(VkDevice device,
 
       GetResourceManager()->WrapResource(ResourceId(), Unwrap(device), swapInfo.rp);
       GetResourceManager()->SetInternalResource(GetResID(swapInfo.rp));
+
+      NameVulkanObject(swapInfo.rp,
+                       StringFormat::Fmt("Swapchain %s RP", ToStr(record->GetResourceID()).c_str()));
     }
 
     // serialise out the swap chain images
@@ -855,6 +867,9 @@ void WrappedVulkan::WrapAndProcessCreatedSwapchain(VkDevice device,
           GetResourceManager()->WrapResource(ResourceId(), Unwrap(device), swapImInfo.view);
           GetResourceManager()->SetInternalResource(GetResID(swapImInfo.view));
 
+          NameVulkanObject(swapInfo.rp, StringFormat::Fmt("Swapchain %s image view %u",
+                                                          ToStr(record->GetResourceID()).c_str(), i));
+
           VkFramebufferCreateInfo fbinfo = {
               VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
               NULL,
@@ -872,6 +887,9 @@ void WrappedVulkan::WrapAndProcessCreatedSwapchain(VkDevice device,
 
           GetResourceManager()->WrapResource(ResourceId(), Unwrap(device), swapImInfo.fb);
           GetResourceManager()->SetInternalResource(GetResID(swapImInfo.fb));
+
+          NameVulkanObject(swapInfo.rp, StringFormat::Fmt("Swapchain %s FB %u",
+                                                          ToStr(record->GetResourceID()).c_str(), i));
         }
       }
     }
@@ -1134,6 +1152,8 @@ VkResult WrappedVulkan::vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR 
 void WrappedVulkan::HandlePresent(VkQueue queue, const VkPresentInfoKHR *pPresentInfo,
                                   rdcarray<VkSemaphore> &unwrappedWaitSems)
 {
+  SCOPED_LOCK(m_PresentLock);
+
   // any array is exploded above in vkQueuePresentKHR, so just look at the first element
   VkSwapchainKHR swap = pPresentInfo->pSwapchains[0];
   uint32_t imgIndex = pPresentInfo->pImageIndices[0];
@@ -1145,13 +1165,23 @@ void WrappedVulkan::HandlePresent(VkQueue queue, const VkPresentInfoKHR *pPresen
 
   DeviceOwnedWindow devWnd(LayerDisp(m_Instance), swapInfo.wndHandle);
 
-  // need to record which image was last flipped so we can get the correct backbuffer
-  // for a thumbnail in EndFrameCapture
-  swapInfo.lastPresent.imageIndex = imgIndex;
-  swapInfo.lastPresent.presentQueue = queue;
-  swapInfo.lastPresent.waitSemaphores.resize(pPresentInfo->waitSemaphoreCount);
-  for(size_t i = 0; i < swapInfo.lastPresent.waitSemaphores.size(); ++i)
-    swapInfo.lastPresent.waitSemaphores[i] = pPresentInfo->pWaitSemaphores[i];
+  if(IsActiveCapturing(m_State))
+  {
+    swapInfo.lastImage = swapInfo.images[imgIndex].userSwapImage;
+    VkImageLayout backbufferExpectedLayout =
+        swapInfo.shared ? VK_IMAGE_LAYOUT_SHARED_PRESENT_KHR : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+
+    // we're using the fake image it is in layout general not present
+    if(ForceBDA())
+      backbufferExpectedLayout = VK_IMAGE_LAYOUT_GENERAL;
+
+    swapInfo.lastThumb = SaveThumbnail(swapInfo.lastImage, swapInfo.imageInfo,
+                                       GetRecord(queue)->queueFamilyIndex, backbufferExpectedLayout);
+  }
+  else
+  {
+    swapInfo.lastThumb = RenderDoc::FramePixels();
+  }
 
   if(m_LastSwap == ResourceId())
     m_LastSwap = swaprecord->GetResourceID();
@@ -1160,7 +1190,7 @@ void WrappedVulkan::HandlePresent(VkQueue queue, const VkPresentInfoKHR *pPresen
   {
     uint32_t overlay = RenderDoc::Inst().GetOverlayBits();
 
-    const bool fakeBackbuffers = AccelerationStructures() || DescriptorBuffers();
+    const bool fakeBackbuffers = ForceBDA();
 
     if(fakeBackbuffers || (overlay & eRENDERDOC_Overlay_Enabled))
     {
@@ -1247,7 +1277,8 @@ void WrappedVulkan::HandlePresent(VkQueue queue, const VkPresentInfoKHR *pPresen
       }
       else
       {
-        bbBarrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        bbBarrier.dstAccessMask =
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
 
         DoPipelineBarrier(cmd, 1, &bbBarrier);
       }
@@ -1366,7 +1397,8 @@ void WrappedVulkan::HandlePresent(VkQueue queue, const VkPresentInfoKHR *pPresen
         tmpBarrier.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         tmpBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
         tmpBarrier.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        tmpBarrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        tmpBarrier.dstAccessMask =
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
         DoPipelineBarrier(cmd, 1, &tmpBarrier);
       }
 
@@ -1385,7 +1417,8 @@ void WrappedVulkan::HandlePresent(VkQueue queue, const VkPresentInfoKHR *pPresen
 
       if(fakeBackbuffers)
       {
-        bbBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        bbBarrier.srcAccessMask =
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
 
         bbBarrier.image = unwrappedRealSwapImage;
         bbBarrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1402,18 +1435,29 @@ void WrappedVulkan::HandlePresent(VkQueue queue, const VkPresentInfoKHR *pPresen
       }
       else
       {
-        bbBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        bbBarrier.srcAccessMask =
+            VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
 
         DoPipelineBarrier(textstate.cmd, 1, &bbBarrier);
       }
 
       ObjDisp(cmd)->EndCommandBuffer(Unwrap(cmd));
 
+      // use the queue given, if possible, since we know it's safe from threading issues
+      VkQueue normalQueue = queue;
+
+      // however we do need to submit our render command buffer on the right family index.
+      // this is not necessarily safe - m_Queue is stolen from the application and may be in use
+      // elsewhere, but that would require both presenting off-queue as well as another thread
+      // racing to use this queue
+      if(swapQueueIndex != m_QueueFamilyIdx)
+        normalQueue = m_Queue;
+
       {
         submitInfo.commandBufferCount = 1;
         submitInfo.pCommandBuffers = UnwrapPtr(cmd);
 
-        vkr = ObjDisp(m_Queue)->QueueSubmit(Unwrap(m_Queue), 1, &submitInfo, Unwrap(imfence));
+        vkr = ObjDisp(normalQueue)->QueueSubmit(Unwrap(normalQueue), 1, &submitInfo, Unwrap(imfence));
         CHECK_VKR(this, vkr);
       }
 
@@ -1427,7 +1471,8 @@ void WrappedVulkan::HandlePresent(VkQueue queue, const VkPresentInfoKHR *pPresen
 
         if(fakeBackbuffers)
         {
-          bbBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+          bbBarrier.srcAccessMask =
+              VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
 
           bbBarrier.image = unwrappedRealSwapImage;
           bbBarrier.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
@@ -1444,7 +1489,8 @@ void WrappedVulkan::HandlePresent(VkQueue queue, const VkPresentInfoKHR *pPresen
         }
         else
         {
-          bbBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+          bbBarrier.srcAccessMask =
+              VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_READ_BIT;
 
           DoPipelineBarrier(extQCmd, 1, &bbBarrier);
         }

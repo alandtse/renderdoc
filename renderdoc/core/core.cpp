@@ -29,6 +29,7 @@
 #include "api/replay/version.h"
 #include "common/common.h"
 #include "common/threading.h"
+#include "core/resource_manager.h"
 #include "core/settings.h"
 #include "hooks/hooks.h"
 #include "jpeg-compressor/jpge.h"
@@ -59,6 +60,9 @@ RDOC_CONFIG(bool, Replay_Debug_PrintChunkTimings, false, "Print stats of chunk p
 
 RDOC_CONFIG(bool, Replay_Debug_SingleThreadedCompilation, false,
             "Compile all shaders and PSOs single-threaded.");
+
+RDOC_DEBUG_CONFIG(bool, Replay_Debug_BreakOnDebug, false,
+                  "Breaks into the debugger any time a debug validation message is generated.");
 
 // this is declared centrally so it can be shared with any backend - the name is a misnomer but kept
 // for backwards compatibility reasons.
@@ -835,6 +839,8 @@ void RenderDoc::InitialiseReplay(GlobalEnvironment env, const rdcarray<rdcstr> &
         "host executable or library, or are you trying to replay directly with a self-hosted "
         "capture build?");
   }
+
+  ResourceIDGen::SetReplayResourceIDs();
 
   m_GlobalEnv = env;
 

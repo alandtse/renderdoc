@@ -37,6 +37,12 @@ typedef HRESULT(WINAPI *PFN_D3D12_ENABLE_EXPERIMENTAL_FEATURES)(UINT NumFeatures
                                                                 void *pConfigurationStructs,
                                                                 UINT *pConfigurationStructSizes);
 
+// UUID for returning unwrapped ID3D12Debug3 {ECA446F1-BA4C-4F42-997F-40EF2F6F333B}
+static const GUID unwrappedID3D12Debug3__uuid = {0xeca446f1,
+                                                 0xba4c,
+                                                 0x4f42,
+                                                 {0x99, 0x7f, 0x40, 0xef, 0x2f, 0x6f, 0x33, 0x3b}};
+
 ID3DDevice *GetD3D12DeviceIfAlloc(IUnknown *dev)
 {
   if(WrappedID3D12CommandQueue::IsAlloc(dev))
@@ -449,7 +455,7 @@ public:
                                                       (void **)&tmpConfig.debug);
       if(SUCCEEDED(hr))
       {
-        EnableD3D12DebugLayer(&tmpConfig, NULL);
+        EnableD3D12DebugLayer(&tmpConfig, false, NULL);
         SAFE_RELEASE(tmpConfig.debug);
       }
     }
@@ -725,7 +731,8 @@ private:
        riid != __uuidof(ID3D12Device8) && riid != __uuidof(ID3D12Device9) &&
        riid != __uuidof(ID3D12Device10) && riid != __uuidof(ID3D12Device11) &&
        riid != __uuidof(ID3D12Device12) && riid != __uuidof(ID3D12Device13) &&
-       riid != __uuidof(ID3D12Device14) && riid != __uuidof(ID3D12Device15))
+       riid != __uuidof(ID3D12Device14) && riid != __uuidof(ID3D12Device15) &&
+       riid != __uuidof(ID3D12Device16) && riid != __uuidof(ID3D12Device17))
     {
       RDCERR("Unsupported UUID %s for D3D12CreateDevice", ToStr(riid).c_str());
 
@@ -741,8 +748,8 @@ private:
 
     bool EnableDebugLayer = false;
 
-    if(RenderDoc::Inst().GetCaptureOptions().apiValidation)
-      EnableDebugLayer = EnableD3D12DebugLayer(NULL, GetDebugInterface());
+    if(RenderDoc::Inst().GetCaptureOptions().apiValidation && (!devConfig || !devConfig->devfactory))
+      EnableDebugLayer = EnableD3D12DebugLayer(NULL, false, GetDebugInterface());
 
     RDCDEBUG("Calling real createdevice...");
 
@@ -836,6 +843,16 @@ private:
           ID3D12Device15 *dev15 = (ID3D12Device15 *)*ppDevice;
           dev = (ID3D12Device *)dev15;
         }
+        else if(riid == __uuidof(ID3D12Device16))
+        {
+          ID3D12Device16 *dev16 = (ID3D12Device16 *)*ppDevice;
+          dev = (ID3D12Device *)dev16;
+        }
+        else if(riid == __uuidof(ID3D12Device17))
+        {
+          ID3D12Device17 *dev17 = (ID3D12Device17 *)*ppDevice;
+          dev = (ID3D12Device *)dev17;
+        }
 
         WrappedID3D12Device *wrap = WrappedID3D12Device::Create(dev, params, EnableDebugLayer);
 
@@ -879,6 +896,10 @@ private:
           *ppDevice = (ID3D12Device14 *)wrap;
         else if(riid == __uuidof(ID3D12Device15))
           *ppDevice = (ID3D12Device15 *)wrap;
+        else if(riid == __uuidof(ID3D12Device16))
+          *ppDevice = (ID3D12Device16 *)wrap;
+        else if(riid == __uuidof(ID3D12Device17))
+          *ppDevice = (ID3D12Device17 *)wrap;
       }
     }
     else if(SUCCEEDED(ret))
@@ -962,6 +983,12 @@ private:
       return E_NOINTERFACE;
     }
 
+    if(riid == unwrappedID3D12Debug3__uuid)
+    {
+      RDCLOG("Trying to return real unwrapped ID3D12Debug3");
+      return d3d12hooks.GetDebugInterface()(__uuidof(ID3D12Debug3), ppvDebug);
+    }
+
     IUnknown *realUnk = NULL;
     HRESULT real = d3d12hooks.GetDebugInterface()(riid, (void **)&realUnk);
 
@@ -1018,6 +1045,12 @@ HRESULT CreateD3D12_Internal(RealD3D12CreateFunction real, D3D12DevConfiguration
 HRESULT STDMETHODCALLTYPE WrappedID3D12DeviceFactory::GetConfigurationInterface(
     REFCLSID clsid, REFIID iid, _COM_Outptr_ void **ppv)
 {
+  if(iid == unwrappedID3D12Debug3__uuid)
+  {
+    RDCLOG("Trying to return real unwrapped ID3D12Debug3");
+    return m_pReal->GetConfigurationInterface(clsid, __uuidof(ID3D12Debug3), ppv);
+  }
+
   IUnknown *realUnk = NULL;
   HRESULT real = m_pReal->GetConfigurationInterface(clsid, iid, (void **)&realUnk);
 

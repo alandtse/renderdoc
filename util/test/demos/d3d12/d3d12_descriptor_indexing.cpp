@@ -199,7 +199,7 @@ struct alias2
 float4 main(v2f IN) : SV_Target0
 {
   StructuredBuffer<tex_ref> buf = ResourceDescriptorHeap[8];
-  int ZERO = floor(IN.uv.x/(IN.uv.x+1.0e-6f));
+  int ZERO = floor((IN.uv.x+1.0f)/(IN.uv.x+2.0f));
   int ONE = ZERO + 1;
 
   if(IN.uv.y < 0.1f)
@@ -229,7 +229,7 @@ float4 main(v2f IN) : SV_Target0
         ret += tex1.SampleLevel(s1, uv.xy, 0);
         ret += tex2.SampleLevel(s2, uv.xy, 0);
         ret += tex3.SampleLevel(s3, uv.xy, 0);
-        RWStructuredBuffer<uint> uav = ResourceDescriptorHeap[10];
+        RWBuffer<uint> uav = ResourceDescriptorHeap[10];
         uav[0] = t.binding;
       }
       else if(t.tex == 1)
@@ -274,6 +274,9 @@ float4 main(v2f IN) : SV_Target0
 
   int main()
   {
+    // deliberately testing this - applications WILL do this.
+    mutedMessages.push_back(D3D12_MESSAGE_ID_GPU_BASED_VALIDATION_DESCRIPTOR_HEAP_INDEX_OUT_OF_BOUNDS);
+
     // initialise, create window, create device, etc
     if(!Init())
       return 3;

@@ -268,6 +268,9 @@ void main(uint3 gid : SV_GroupID)
 
   int main()
   {
+    // we do this deliberately for testing
+    mutedMessages.push_back(D3D12_MESSAGE_ID_EXECUTE_INDIRECT_ZERO_COMMAND_COUNT);
+
     // initialise, create window, create device, etc
     if(!Init())
       return 3;
@@ -462,9 +465,10 @@ void main(uint3 gid : SV_GroupID)
 
     // RWByteAddressBuffer customvbargs : register(u1);
     MakeUAV(compuav)
-        .Format(DXGI_FORMAT_R32G32B32A32_UINT)
-        .FirstElement(4096)
-        .NumElements(256000)
+        .Format(DXGI_FORMAT_R32_TYPELESS)
+        .ByteAddressed()
+        .FirstElement(4096 * 4)
+        .NumElements(256000 * 4)
         .CreateGPU(128);
 
     ID3D12RootSignaturePtr compsig = MakeSig({

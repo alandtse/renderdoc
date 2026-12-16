@@ -41,6 +41,8 @@
 
 RDOC_EXTERN_CONFIG(bool, Replay_Debug_PrintChunkTimings);
 
+RDOC_EXTERN_CONFIG(bool, Replay_Debug_BreakOnDebug);
+
 WRAPPED_POOL_INST(WrappedID3D11Device);
 
 WrappedID3D11Device *WrappedID3D11Device::m_pCurrentWrappedDevice = NULL;
@@ -103,8 +105,6 @@ WrappedID3D11Device::WrappedID3D11Device(ID3D11Device *realDevice, D3D11InitPara
     m_State = CaptureState::LoadingReplaying;
 
     D3D11MarkerRegion::device = this;
-
-    ResourceIDGen::SetReplayResourceIDs();
   }
   else
   {
@@ -227,7 +227,40 @@ WrappedID3D11Device::WrappedID3D11Device(ID3D11Device *realDevice, D3D11InitPara
     m_pInfoQueue->ClearStoredMessages();
 
     if(RenderDoc::Inst().IsReplayApp())
+    {
       m_pInfoQueue->SetMuteDebugOutput(false);
+
+      if(Replay_Debug_BreakOnDebug())
+      {
+        m_pInfoQueue->SetBreakOnSeverity(D3D11_MESSAGE_SEVERITY_CORRUPTION, TRUE);
+        m_pInfoQueue->SetBreakOnSeverity(D3D11_MESSAGE_SEVERITY_ERROR, TRUE);
+        m_pInfoQueue->SetBreakOnSeverity(D3D11_MESSAGE_SEVERITY_WARNING, TRUE);
+      }
+    }
+
+    {
+      D3D11_MESSAGE_ID mute[] = {
+          // this is a real warning but we can hit it due to our fixed col shader which outputs to all possible RTs.
+          // generally if this is hit for real we should notice it by misbehaviour (e.g. an RT not
+          // bound when it should be) and can live with the false negative from muting
+          D3D11_MESSAGE_ID_DEVICE_DRAW_RENDERTARGETVIEW_NOT_SET,
+
+          // similarly these happen with some of our multi-dispatch shaders that conditionally do
+          // different things
+          D3D11_MESSAGE_ID_DEVICE_DRAW_SAMPLER_MISMATCH,
+          D3D11_MESSAGE_ID_DEVICE_DRAW_VIEW_DIMENSION_MISMATCH,
+          D3D11_MESSAGE_ID_DEVICE_DRAW_RESOURCE_RETURN_TYPE_MISMATCH,
+          D3D11_MESSAGE_ID_DEVICE_DRAW_RESOURCE_FORMAT_SAMPLE_UNSUPPORTED,
+          D3D11_MESSAGE_ID_DEVICE_DRAW_RESOURCE_FORMAT_SAMPLE_C_UNSUPPORTED,
+          D3D11_MESSAGE_ID_DEVICE_DRAW_RESOURCE_FORMAT_GATHER_UNSUPPORTED,
+      };
+
+      D3D11_INFO_QUEUE_FILTER filter = {};
+      filter.DenyList.NumIDs = ARRAY_COUNT(mute);
+      filter.DenyList.pIDList = mute;
+
+      m_pInfoQueue->PushStorageFilter(&filter);
+    }
   }
   else if(m_pDevice)
   {
@@ -976,8 +1009,9 @@ rdcarray<DebugMessage> WrappedID3D11Device::GetDebugMessages()
     ret.swap(m_DebugMessages);
   }
 
-  // during loading only try and fetch messages if we're doing that deliberately during replay
-  if(IsLoading(m_State) && !m_ReplayOptions.apiValidation)
+  // during loading only try and fetch messages if we're doing that deliberately during replay and
+  // not in strict validation mode (where messages will be left for error-checking and fatal error generation)
+  if(IsLoading(m_State) && (!m_ReplayOptions.apiValidation || m_ReplayOptions.strictValidation))
     return ret;
 
   // during capture, and during loading if the option is enabled, we fetch messages from the API
@@ -1073,6 +1107,10 @@ bool WrappedID3D11Device::ProcessChunk(ReadSerialiser &ser, D3D11Chunk context)
     {
       SERIALISE_ELEMENT_LOCAL(ImmediateContext, ResourceId()).TypedAs("ID3D11DeviceContext *"_lit);
 
+      ResourceId DeviceID;
+      if(ser.VersionAtLeast(0x15))
+        SERIALISE_ELEMENT(DeviceID).TypedAs("ID3D11Device *"_lit);
+
       SERIALISE_CHECK_READ_ERRORS();
 
       // add a reference for the resource manager - normally it takes ownership of the resource on
@@ -1097,6 +1135,20 @@ bool WrappedID3D11Device::ProcessChunk(ReadSerialiser &ser, D3D11Chunk context)
         bindsdesc.initialisationChunks.clear();
         ctxdesc.derivedResources.push_back(descId);
         bindsdesc.parentResources.push_back(ImmediateContext);
+
+        if(DeviceID != ResourceId())
+        {
+          m_ResourceID = DeviceID;
+
+          ctxdesc.parentResources.push_back(DeviceID);
+
+          AddResource(DeviceID, ResourceType::Device, "");
+          ResourceDescription &devdesc = GetReplay()->GetResourceDesc(DeviceID);
+          devdesc.SetCustomName("Device");
+          devdesc.initialisationChunks.clear();
+
+          devdesc.derivedResources.push_back(ImmediateContext);
+        }
       }
 
       return true;
@@ -2343,10 +2395,11 @@ bool WrappedID3D11Device::EndFrameCapture(DeviceOwnedWindow devWnd)
 
       {
         // remember to update this estimated chunk length if you add more parameters
-        SCOPED_SERIALISE_CHUNK(D3D11Chunk::DeviceInitialisation, 16);
+        SCOPED_SERIALISE_CHUNK(D3D11Chunk::DeviceInitialisation, 24);
 
         SERIALISE_ELEMENT_LOCAL(ImmediateContext, m_pImmediateContext->GetResourceID())
             .TypedAs("ID3D11DeviceContext *"_lit);
+        SERIALISE_ELEMENT_LOCAL(DeviceID, GetResourceID()).TypedAs("ID3D11Device *"_lit);
       }
 
       RDCDEBUG("Inserting Resource Serialisers");

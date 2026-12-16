@@ -85,11 +85,20 @@ static void APIENTRY debugCallback(GLenum source, GLenum type, GLuint id, GLenum
   OpenGLGraphicsTest *test = (OpenGLGraphicsTest *)userParam;
 
   // too much spam on these types
-  if(type != GL_DEBUG_TYPE_PERFORMANCE && type != GL_DEBUG_TYPE_OTHER &&
-     source != GL_DEBUG_SOURCE_APPLICATION)
+  if(type != GL_DEBUG_TYPE_PERFORMANCE && type != GL_DEBUG_TYPE_PORTABILITY &&
+     type != GL_DEBUG_TYPE_OTHER && source != GL_DEBUG_SOURCE_APPLICATION)
   {
+    if(test)
+    {
+      for(std::string &msg : test->mutedMessages)
+      {
+        if(strstr(message, msg.c_str()))
+          return;
+      }
+    }
+
     TEST_WARN("Debug message: %s", message);
-    if(test && test->breakOnDebug && !test->ignoreErrors)
+    if(test && test->breakOnDebug)
       UNCONDITIONAL_DEBUG_BREAK();
   }
 }
@@ -121,6 +130,15 @@ void OpenGLGraphicsTest::PostInit()
   glBindBuffer(GL_ARRAY_BUFFER, 0);
 
   DefaultTriProgram = MakeProgram(GLDefaultVertex, GLDefaultPixel);
+
+  if(rdoc)
+  {
+    RENDERDOC_GLResourceReference ctx;
+    ctx.name = (uint32_t)(uintptr_t)mainContext;
+    for(uint32_t i = 0; i < mutedMessages.size(); i++)
+      rdoc->SetObjectAnnotation(mainContext, &ctx, ("__rd.debugmute." + std::to_string(i)).c_str(),
+                                eRENDERDOC_String, 0, RDAnnotationHelper(mutedMessages[i].c_str()));
+  }
 }
 
 void OpenGLGraphicsTest::Shutdown()
@@ -336,7 +354,9 @@ GLuint OpenGLGraphicsTest::MakeProgram()
 GLuint OpenGLGraphicsTest::MakePipelineProgram(GLenum type, std::string src)
 {
   const char *c_str = src.c_str();
-  return glCreateShaderProgramv(type, 1, &c_str);
+  GLuint program = glCreateShaderProgramv(type, 1, &c_str);
+  managedResources.progs.push_back(program);
+  return program;
 }
 
 GLuint OpenGLGraphicsTest::MakeBuffer()

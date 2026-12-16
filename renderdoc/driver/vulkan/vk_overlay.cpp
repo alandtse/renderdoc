@@ -157,6 +157,19 @@ struct VulkanQuadOverdrawCallback : public VulkanActionCallback
       m_pDriver->GetShaderCache()->MakeGraphicsPipelineInfo(pipeCreateInfo,
                                                             pipestate.graphics.pipeline);
 
+      // for either case of quad overdraw, we expect to only be considering events inside of a
+      // renderpass and we will start replay within it meaning loadRPs will be used for beginning on
+      // each draw. Patch up the pipeline create info so we use a compatible renderpass - this is
+      // equivalent to the subpass0pipe we create for pipelines in normal cases
+      if(pipeCreateInfo.renderPass != VK_NULL_HANDLE)
+      {
+        const VulkanCreationInfo::RenderPass &rpinfo =
+            m_pDriver->GetDebugManager()->GetRenderPassInfo(GetResID(pipeCreateInfo.renderPass));
+
+        pipeCreateInfo.renderPass = rpinfo.loadRPs[pipeCreateInfo.subpass];
+        pipeCreateInfo.subpass = 0;
+      }
+
       if(!pipestate.graphics.shaderObject)
       {
         // repoint pipeline layout
@@ -277,6 +290,9 @@ struct VulkanQuadOverdrawCallback : public VulkanActionCallback
         vkr = m_pDriver->vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &pipeCreateInfo, NULL,
                                                    &pipe.pipe);
         CHECK_VKR(m_pDriver, vkr);
+
+        NameVulkanObject(pipe.pipe, StringFormat::Fmt("QuadOverdraw version of %s",
+                                                      ToStr(pipestate.graphics.pipeline).c_str()));
 
         m_pDriver->vkDestroyShaderModule(dev, module, NULL);
 
@@ -414,7 +430,7 @@ struct VulkanQuadOverdrawCallback : public VulkanActionCallback
                                                        VulkanRenderState::BindGraphics);
     else
       m_pDriver->GetCmdRenderState().BindPipeline(m_pDriver, cmd, VulkanRenderState::BindGraphics,
-                                                  false);
+                                                  true);
 
     // Restore the attachment mappings, if any.
     if(m_PrevState.dynamicRendering.localRead.AreLocationsNonDefault())
@@ -448,8 +464,7 @@ struct VulkanQuadOverdrawCallback : public VulkanActionCallback
   {
     // don't care
   }
-  bool SplitSecondary() { return false; }
-  bool ForceLoadRPs() { return false; }
+  bool ForceLoadRPPipes() { return true; }
   void PreCmdExecute(uint32_t baseEid, uint32_t secondaryFirst, uint32_t secondaryLast,
                      VkCommandBuffer cmd)
   {
@@ -493,7 +508,8 @@ void VulkanDebugManager::PatchFixedColShader(VkShaderModule &mod, float col[4])
     float *data;
   } alias;
 
-  rdcarray<uint32_t> spv = *m_pDriver->GetShaderCache()->GetBuiltinBlob(BuiltinShader::FixedColFS);
+  rdcarray<uint32_t> spv =
+      *m_pDriver->GetShaderCache()->GetBuiltinBlob(BuiltinShader::FixedColFloatFS);
 
   alias.spirv = &spv[0];
   size_t spirvLength = spv.size();
@@ -548,7 +564,8 @@ void VulkanDebugManager::PatchFixedColShaderObject(VkShaderEXT &shad, float col[
     float *data;
   } alias;
 
-  rdcarray<uint32_t> spv = *m_pDriver->GetShaderCache()->GetBuiltinBlob(BuiltinShader::FixedColFS);
+  rdcarray<uint32_t> spv =
+      *m_pDriver->GetShaderCache()->GetBuiltinBlob(BuiltinShader::FixedColFloatFS);
 
   alias.spirv = &spv[0];
   size_t spirvLength = spv.size();
@@ -2365,13 +2382,15 @@ ResourceId VulkanReplay::RenderOverlay(ResourceId texid, FloatVector clearCol, D
           // move original depth buffer to shader read state
           m_pDriver->FindImageState(depthIm)->InlineTransition(
               cmd, m_pDriver->m_QueueFamilyIdx, VK_IMAGE_LAYOUT_GENERAL,
-              VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-              m_pDriver->GetImageTransitionInfo());
+              VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                  VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+              VK_ACCESS_SHADER_READ_BIT, m_pDriver->GetImageTransitionInfo());
 
           // transition new depth buffer to depth write state
           m_pDriver->FindImageState(GetResID(dsTempImage))
               ->InlineTransition(cmd, m_pDriver->m_QueueFamilyIdx, VK_IMAGE_LAYOUT_GENERAL, 0,
-                                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
                                  m_pDriver->GetImageTransitionInfo());
 
           vkr = vt->EndCommandBuffer(Unwrap(cmd));
@@ -2770,7 +2789,8 @@ ResourceId VulkanReplay::RenderOverlay(ResourceId texid, FloatVector clearCol, D
 
           VkImageMemoryBarrier barrier = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
                                           NULL,
-                                          VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                                          VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                                              VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
                                           VK_ACCESS_TRANSFER_WRITE_BIT,
                                           startLayout,
                                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -2954,6 +2974,9 @@ ResourceId VulkanReplay::RenderOverlay(ResourceId texid, FloatVector clearCol, D
 
       vkr = vt->BeginCommandBuffer(Unwrap(cmd), &beginInfo);
       CHECK_VKR(m_pDriver, vkr);
+
+      state.subpassContents = VK_SUBPASS_CONTENTS_INLINE;
+      state.dynamicRendering.flags &= ~VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT;
 
       state.BeginRenderPassAndApplyState(m_pDriver, cmd, VulkanRenderState::BindGraphics, false);
 

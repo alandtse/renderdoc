@@ -158,7 +158,7 @@ void D3D12DebugManager::PrepareTextureSampling(ID3D12Resource *resource, CompTyp
   {
     D3D12_FEATURE_DATA_FORMAT_INFO formatInfo = {};
     formatInfo.Format = srvDesc.Format;
-    m_pDevice->CheckFeatureSupport(D3D12_FEATURE_FORMAT_INFO, &formatInfo, sizeof(formatInfo));
+    m_pDevice->CheckFeatureSupportAuto(D3D12_FEATURE_FORMAT_INFO, &formatInfo, sizeof(formatInfo));
 
     if(formatInfo.PlaneCount > 1 && altSRVDesc.ViewDimension == D3D12_SRV_DIMENSION_TEXTURE2DARRAY)
       altSRVDesc.Texture2DArray.PlaneSlice = 1;
@@ -732,7 +732,10 @@ bool D3D12Replay::RenderTextureInternal(D3D12_CPU_DESCRIPTOR_HANDLE rtv, Texture
       else
         f = 0;
 
-      list->SetPipelineState(m_TexRender.m_TexRemapPipe[f][i]);
+      if(f == 0 && i == 0 && !(flags & eTexDisplay_LinearRender))
+        list->SetPipelineState(m_TexRender.m_TexRemapPipeSRGB);
+      else
+        list->SetPipelineState(m_TexRender.m_TexRemapPipe[f][i]);
     }
     else if(cfg.rawOutput || !blendAlpha || cfg.customShaderId != ResourceId())
     {

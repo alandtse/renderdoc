@@ -68,7 +68,8 @@ enum CBVUAVSRVSlot
   PICK_RESULT_UAV,
   PICK_RESULT_CLEAR_UAV,
 
-  SHADER_DEBUG_UAV,
+  SHADER_DEBUG_FETCHER_UAV,
+  SHADER_DEBUG_CLEAR_UAV,
   SHADER_DEBUG_MSAA_UAV,
   SHADER_DEBUG_LANEDATA_UAV,
 
@@ -235,6 +236,7 @@ public:
   bool PixelHistoryDestroyResources(D3D12PixelHistoryResources &resources);
 
 private:
+  void CreateReplayResources();
   bool CreateShaderDebugResources();
 
   rdcpair<ID3D12PipelineState *, ID3D12PipelineState *> D3D12DebugManager::GetMSToArrayPSOs(
@@ -292,11 +294,13 @@ private:
   ID3D12RootSignature *m_ArrayMSAARootSig = NULL;
   ID3DBlob *m_FullscreenVS = NULL;
 
-  ID3DBlob *m_IntMS2Array = NULL;
+  ID3DBlob *m_UIntMS2Array = NULL;
+  ID3DBlob *m_SIntMS2Array = NULL;
   ID3DBlob *m_FloatMS2Array = NULL;
   ID3DBlob *m_DepthMS2Array = NULL;
 
-  ID3DBlob *m_IntArray2MS = NULL;
+  ID3DBlob *m_UIntArray2MS = NULL;
+  ID3DBlob *m_SIntArray2MS = NULL;
   ID3DBlob *m_FloatArray2MS = NULL;
   ID3DBlob *m_DepthArray2MS = NULL;
 
@@ -306,8 +310,10 @@ private:
   ID3D12Fence *m_DebugFence = NULL;
 
   // Discard pattern rendering
+  ID3DBlob *m_DiscardDepthPS = NULL;
   ID3DBlob *m_DiscardFloatPS = NULL;
-  ID3DBlob *m_DiscardIntPS = NULL;
+  ID3DBlob *m_DiscardSIntPS = NULL;
+  ID3DBlob *m_DiscardUIntPS = NULL;
   ID3D12Resource *m_DiscardConstantsDiscard = NULL;
   ID3D12Resource *m_DiscardConstantsUndefined = NULL;
   ID3D12RootSignature *m_DiscardRootSig = NULL;

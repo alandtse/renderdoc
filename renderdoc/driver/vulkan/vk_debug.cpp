@@ -861,7 +861,7 @@ VulkanDebugManager::VulkanDebugManager(WrappedVulkan *driver)
         SRGBA8RP,
         m_DummyPipelineLayout,
         shaderCache->GetBuiltinModule(BuiltinShader::BlitVS),
-        shaderCache->GetBuiltinModule(BuiltinShader::FixedColFS),
+        shaderCache->GetBuiltinModule(BuiltinShader::FixedColFloatFS),
         {},
         VK_SAMPLE_COUNT_1_BIT,
         false,    // sampleRateShading
@@ -2187,7 +2187,8 @@ void VulkanDebugManager::FillWithDiscardPattern(VkCommandBuffer cmd, DiscardType
   const VkImageAspectFlags imAspects = FormatImageAspects(imInfo.format);
 
   VkImageSubresourceRange barrierDiscardRange = discardRange;
-  barrierDiscardRange.aspectMask = imAspects;
+  if(!m_pDriver->SeparateDepthStencil())
+    barrierDiscardRange.aspectMask = imAspects;
 
   if(imInfo.samples > 1)
   {
@@ -2220,6 +2221,7 @@ void VulkanDebugManager::FillWithDiscardPattern(VkCommandBuffer cmd, DiscardType
           depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
                 : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
       };
+      VkAttachmentReference attUnused = {VK_ATTACHMENT_UNUSED, VK_IMAGE_LAYOUT_UNDEFINED};
 
       VkAttachmentDescription attDesc = {
           0,
@@ -2241,6 +2243,8 @@ void VulkanDebugManager::FillWithDiscardPattern(VkCommandBuffer cmd, DiscardType
       if(depth)
       {
         sub.pDepthStencilAttachment = &attRef;
+        sub.pColorAttachments = &attUnused;
+        sub.colorAttachmentCount = 1;
       }
       else
       {
@@ -2264,11 +2268,11 @@ void VulkanDebugManager::FillWithDiscardPattern(VkCommandBuffer cmd, DiscardType
           {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_STENCIL_REFERENCE},
           imInfo.samples,
           false,    // sampleRateShading
-          true,     // depthEnable
-          true,     // stencilEnable
+          depth,    // depthEnable
+          depth,    // stencilEnable
           StencilMode::REPLACE,
-          true,     // colourOutput
-          false,    // blendEnable
+          !depth,    // colourOutput
+          false,     // blendEnable
           VK_BLEND_FACTOR_ONE,
           VK_BLEND_FACTOR_ZERO,
           0xf,    // writeMask
@@ -2320,6 +2324,33 @@ void VulkanDebugManager::FillWithDiscardPattern(VkCommandBuffer cmd, DiscardType
                 1,
             },
         };
+
+        VkImageViewUsageCreateInfo addedUsageInfo = {VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO};
+        VkImageViewUsage2CreateInfoKHR addedUsage2Info = {
+            VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_2_CREATE_INFO_KHR};
+
+        if(driver->ExtendedFlags())
+        {
+          addedUsage2Info.usage = imInfo.usage;
+
+          if(imAspects & VK_IMAGE_ASPECT_COLOR_BIT)
+            addedUsage2Info.usage |= VK_IMAGE_USAGE_2_COLOR_ATTACHMENT_BIT_KHR;
+          else
+            addedUsage2Info.usage |= VK_IMAGE_USAGE_2_DEPTH_STENCIL_ATTACHMENT_BIT_KHR;
+
+          viewInfo.pNext = &addedUsage2Info;
+        }
+        else if(driver->Maintenance2())
+        {
+          addedUsageInfo.usage = (VkImageUsageFlags)imInfo.usage;
+
+          if(imAspects & VK_IMAGE_ASPECT_COLOR_BIT)
+            addedUsageInfo.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+          else
+            addedUsageInfo.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+
+          viewInfo.pNext = &addedUsageInfo;
+        }
 
         VkImageView view;
         VkResult vkr = driver->vkCreateImageView(driver->GetDev(), &viewInfo, NULL, &view);
@@ -2384,8 +2415,10 @@ void VulkanDebugManager::FillWithDiscardPattern(VkCommandBuffer cmd, DiscardType
         VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         NULL,
         VK_ACCESS_ALL_READ_BITS | VK_ACCESS_ALL_WRITE_BITS,
-        depth ? (VkAccessFlags)VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
-              : (VkAccessFlags)VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        depth ? (VkAccessFlags)(VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                                VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT)
+              : (VkAccessFlags)(VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                                VK_ACCESS_COLOR_ATTACHMENT_READ_BIT),
         curLayout,
         depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL
               : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -2463,8 +2496,7 @@ void VulkanDebugManager::FillWithDiscardPattern(VkCommandBuffer cmd, DiscardType
 
     dstimBarrier.oldLayout = dstimBarrier.newLayout;
     dstimBarrier.newLayout = curLayout;
-    dstimBarrier.srcAccessMask = depth ? (VkAccessFlags)VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT
-                                       : (VkAccessFlags)VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    dstimBarrier.srcAccessMask = dstimBarrier.dstAccessMask;
     dstimBarrier.dstAccessMask = VK_ACCESS_ALL_WRITE_BITS | VK_ACCESS_ALL_READ_BITS;
 
     if(curLayout != VK_IMAGE_LAYOUT_UNDEFINED)

@@ -227,7 +227,6 @@ struct D3D12GraphicsTest : public GraphicsTest
   bool m_SingletonDevice;
 
   ID3D12DebugPtr d3d12Debug;
-  ID3D12InfoQueuePtr infoqueue;
 
   ID3D12DeviceFactoryPtr devFactory;
   ID3D12DeviceConfigurationPtr devConfig;
@@ -241,6 +240,7 @@ struct D3D12GraphicsTest : public GraphicsTest
   ID3D12Device6Ptr dev6;
   ID3D12Device7Ptr dev7;
   ID3D12Device8Ptr dev8;
+  ID3D12Device16Ptr dev16;
 
   ID3D12DescriptorHeapPtr m_RTV, m_DSV, m_CBVUAVSRV, m_Clear, m_Sampler;
 

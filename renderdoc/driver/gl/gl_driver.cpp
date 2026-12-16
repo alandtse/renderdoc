@@ -35,6 +35,8 @@
 
 RDOC_EXTERN_CONFIG(bool, Replay_Debug_PrintChunkTimings);
 
+RDOC_EXTERN_CONFIG(bool, Replay_Debug_BreakOnDebug);
+
 std::map<uint64_t, GLWindowingData> WrappedOpenGL::m_ActiveContexts;
 
 void WrappedOpenGL::BuildGLExtensions()
@@ -696,8 +698,6 @@ WrappedOpenGL::WrappedOpenGL(GLPlatform &platform)
   else
   {
     m_DeviceRecord = m_ContextRecord = NULL;
-
-    ResourceIDGen::SetReplayResourceIDs();
 
     m_DescriptorsID = GetResourceManager()->RegisterResource(
         ResourceId(), GLResource(NULL, eResSpecial, eSpecialResDescriptorStorage));
@@ -1437,6 +1437,20 @@ bool WrappedOpenGL::Serialise_ContextConfiguration(SerialiserType &ser, void *ct
       {
         GL.glBindFramebuffer(eGL_READ_FRAMEBUFFER, fbo);
         GL.glReadBuffer(eGL_COLOR_ATTACHMENT0);
+      }
+
+      if(IsLoading(m_State))
+      {
+        const SDObject *a = GetReplay()->GetResourceDesc(Context).annotations;
+
+        if(a)
+          a = a->FindChildByKeyPath("__rd.debugmute");
+
+        if(a)
+        {
+          for(size_t i = 0; i < a->NumChildren(); i++)
+            m_MutedDebugMessages.push_back(a->GetChild(i)->AsString());
+        }
       }
     }
 
@@ -2980,7 +2994,7 @@ void WrappedOpenGL::CheckQueuedInitialFetches(void *checkCtx)
   }
 }
 
-void WrappedOpenGL::CreateTextureImage(GLuint tex, GLenum internalFormat, GLenum initFormatHint,
+void WrappedOpenGL::CreateTextureImage(GLResource tex, GLenum internalFormat, GLenum initFormatHint,
                                        GLenum initTypeHint, GLenum textype, GLint dim, GLint width,
                                        GLint height, GLint depth, GLint samples, int mips)
 {
@@ -3002,7 +3016,7 @@ void WrappedOpenGL::CreateTextureImage(GLuint tex, GLenum internalFormat, GLenum
     // we need a sized format for storage functions
     internalFormat = GetSizedFormat(internalFormat);
 
-    GL.glTextureStorage2DMultisampleEXT(tex, textype, samples, internalFormat, width, height,
+    GL.glTextureStorage2DMultisampleEXT(tex.name, textype, samples, internalFormat, width, height,
                                         GL_TRUE);
   }
   else if(textype == eGL_TEXTURE_2D_MULTISAMPLE_ARRAY)
@@ -3010,16 +3024,16 @@ void WrappedOpenGL::CreateTextureImage(GLuint tex, GLenum internalFormat, GLenum
     // we need a sized format for storage functions
     internalFormat = GetSizedFormat(internalFormat);
 
-    GL.glTextureStorage3DMultisampleEXT(tex, textype, samples, internalFormat, width, height, depth,
-                                        GL_TRUE);
+    GL.glTextureStorage3DMultisampleEXT(tex.name, textype, samples, internalFormat, width, height,
+                                        depth, GL_TRUE);
   }
   else
   {
-    GL.glTextureParameteriEXT(tex, textype, eGL_TEXTURE_MAX_LEVEL, mips - 1);
-    GL.glTextureParameteriEXT(tex, textype, eGL_TEXTURE_MIN_FILTER, eGL_NEAREST);
-    GL.glTextureParameteriEXT(tex, textype, eGL_TEXTURE_MAG_FILTER, eGL_NEAREST);
-    GL.glTextureParameteriEXT(tex, textype, eGL_TEXTURE_WRAP_S, eGL_CLAMP_TO_EDGE);
-    GL.glTextureParameteriEXT(tex, textype, eGL_TEXTURE_WRAP_T, eGL_CLAMP_TO_EDGE);
+    GL.glTextureParameteriEXT(tex.name, textype, eGL_TEXTURE_MAX_LEVEL, mips - 1);
+    GL.glTextureParameteriEXT(tex.name, textype, eGL_TEXTURE_MIN_FILTER, eGL_NEAREST);
+    GL.glTextureParameteriEXT(tex.name, textype, eGL_TEXTURE_MAG_FILTER, eGL_NEAREST);
+    GL.glTextureParameteriEXT(tex.name, textype, eGL_TEXTURE_WRAP_S, eGL_CLAMP_TO_EDGE);
+    GL.glTextureParameteriEXT(tex.name, textype, eGL_TEXTURE_WRAP_T, eGL_CLAMP_TO_EDGE);
 
     bool isCompressed = IsCompressedFormat(internalFormat);
 
@@ -3066,25 +3080,25 @@ void WrappedOpenGL::CreateTextureImage(GLuint tex, GLenum internalFormat, GLenum
           dummy.resize(compSize);
 
           if(dim == 1)
-            GL.glCompressedTextureImage1DEXT(tex, targets[t], m, internalFormat, w, 0, compSize,
-                                             &dummy[0]);
+            GL.glCompressedTextureImage1DEXT(tex.name, targets[t], m, internalFormat, w, 0,
+                                             compSize, &dummy[0]);
           else if(dim == 2)
-            GL.glCompressedTextureImage2DEXT(tex, targets[t], m, internalFormat, w, h, 0, compSize,
-                                             &dummy[0]);
+            GL.glCompressedTextureImage2DEXT(tex.name, targets[t], m, internalFormat, w, h, 0,
+                                             compSize, &dummy[0]);
           else if(dim == 3)
-            GL.glCompressedTextureImage3DEXT(tex, targets[t], m, internalFormat, w, h, d, 0,
+            GL.glCompressedTextureImage3DEXT(tex.name, targets[t], m, internalFormat, w, h, d, 0,
                                              compSize, &dummy[0]);
         }
         else
         {
           if(dim == 1)
-            GL.glTextureImage1DEXT(tex, targets[t], m, internalFormat, w, 0, baseFormat, dataType,
-                                   NULL);
+            GL.glTextureImage1DEXT(tex.name, targets[t], m, internalFormat, w, 0, baseFormat,
+                                   dataType, NULL);
           else if(dim == 2)
-            GL.glTextureImage2DEXT(tex, targets[t], m, internalFormat, w, h, 0, baseFormat,
+            GL.glTextureImage2DEXT(tex.name, targets[t], m, internalFormat, w, h, 0, baseFormat,
                                    dataType, NULL);
           else if(dim == 3)
-            GL.glTextureImage3DEXT(tex, targets[t], m, internalFormat, w, h, d, 0, baseFormat,
+            GL.glTextureImage3DEXT(tex.name, targets[t], m, internalFormat, w, h, d, 0, baseFormat,
                                    dataType, NULL);
         }
       }
@@ -3101,12 +3115,11 @@ void WrappedOpenGL::CreateTextureImage(GLuint tex, GLenum internalFormat, GLenum
   {
     // register this texture and set up its texture details, so it's available for emulation
     // readback.
-    GLResource res = TextureRes(GetCtx(), tex);
-    ResourceId id = GetResourceManager()->RegisterResource(ResourceId(), res);
+    ResourceId id = GetResourceManager()->RegisterResource(ResourceId(), tex);
 
     WrappedOpenGL::TextureData &details = m_Textures[id];
 
-    details.resource = res;
+    details.resource = tex;
     details.curType = textype;
     details.dimension = dim;
     details.emulated = details.view = false;
@@ -3121,6 +3134,14 @@ void WrappedOpenGL::CreateTextureImage(GLuint tex, GLenum internalFormat, GLenum
 
   GL.glBindBuffer(eGL_PIXEL_PACK_BUFFER, ppb);
   GL.glBindBuffer(eGL_PIXEL_UNPACK_BUFFER, pub);
+}
+
+void WrappedOpenGL::CreateTextureImage(GLuint tex, GLenum internalFormat, GLenum initFormatHint,
+                                       GLenum initTypeHint, GLenum textype, GLint dim, GLint width,
+                                       GLint height, GLint depth, GLint samples, int mips)
+{
+  CreateTextureImage(TextureRes(GetCtx(), tex), internalFormat, initFormatHint, initTypeHint,
+                     textype, dim, width, height, depth, samples, mips);
 }
 
 void WrappedOpenGL::ReleaseResource(GLResource res)
@@ -3324,9 +3345,7 @@ void WrappedOpenGL::Serialise_DebugMessages(SerialiserType &ser)
   // serialised ones
   if(ser.IsReading() && IsLoading(m_State) && m_ReplayOptions.apiValidation)
   {
-    DebugMessages = m_DebugMessages;
-    m_DebugMessages.removeIf([](const DebugMessage &msg) { return msg.eventId == 0; });
-    DebugMessages.removeIf([](const DebugMessage &msg) { return msg.eventId != 0; });
+    DebugMessages.swap(m_DebugMessages);
   }
 
   // hide empty sets of messages.
@@ -3386,12 +3405,29 @@ void WrappedOpenGL::DebugSnoop(GLenum source, GLenum type, GLuint id, GLenum sev
   if(type != eGL_DEBUG_TYPE_PUSH_GROUP && type != eGL_DEBUG_TYPE_POP_GROUP &&
      type != eGL_DEBUG_TYPE_MARKER)
   {
+    for(const rdcstr &msg : m_MutedDebugMessages)
+    {
+      if(strstr(message, msg.c_str()))
+        return;
+    }
+
     if(type != eGL_DEBUG_TYPE_PERFORMANCE && type != eGL_DEBUG_TYPE_OTHER)
     {
       RDCLOG("Got a Debug message from %s, type %s, ID %d, severity %s:\n'%s'",
              ToStr(source).c_str(), ToStr(type).c_str(), id, ToStr(severity).c_str(), message);
       if(m_DebugMsgContext != "")
         RDCLOG("Debug Message context: \"%s\"", m_DebugMsgContext.c_str());
+    }
+
+    if(type == eGL_DEBUG_TYPE_ERROR && IsReplayMode(m_State))
+    {
+      if(m_ReplayOptions.strictValidation)
+        SET_ERROR_RESULT(m_FatalError, ResultCode::APIReplayFailed, "Validation error: %s", message);
+
+      if(Replay_Debug_BreakOnDebug())
+      {
+        RDCBREAK();
+      }
     }
 
     if(IsActiveCapturing(m_State) || (IsLoading(m_State) && m_ReplayOptions.apiValidation))

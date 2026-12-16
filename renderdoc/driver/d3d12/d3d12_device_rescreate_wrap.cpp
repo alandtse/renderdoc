@@ -59,6 +59,9 @@ bool WrappedID3D12Device::Serialise_CreateResource(
       RDCLOG("Remapping committed resource %s from upload to default for efficient replay",
              ToStr(pResource).c_str());
       props.Type = D3D12_HEAP_TYPE_DEFAULT;
+      if(InitialLayout.IsStates() && InitialLayout.ToStates() == D3D12_RESOURCE_STATE_GENERIC_READ)
+        InitialLayout = D3D12ResourceLayout::FromStates(D3D12_RESOURCE_STATE_COMMON);
+
       m_UploadResourceIds.insert(pResource);
     }
   }
@@ -265,7 +268,7 @@ bool WrappedID3D12Device::Serialise_CreateResource(
     m_ModResources.insert(GetResID(ret));
 
   SubresourceStateVector &states = m_ResourceStates[GetResID(ret)];
-  states.fill(GetNumSubresources(m_pDevice, &desc), InitialLayout);
+  states.fill(GetNumSubresources(this, &desc), InitialLayout);
 
   ResourceType type = ResourceType::Texture;
   const char *prefix = "Texture";
@@ -328,7 +331,7 @@ HRESULT WrappedID3D12Device::CreateResource(
     const DXGI_FORMAT *pCastableFormats, REFIID riidResource, void **ppvResource)
 {
   if(riidResource != __uuidof(ID3D12Resource) && riidResource != __uuidof(ID3D12Resource1) &&
-     riidResource != __uuidof(ID3D12Resource2))
+     riidResource != __uuidof(ID3D12Resource2) && riidResource != __uuidof(ID3D12Resource3))
     return E_NOINTERFACE;
 
   if(desc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && desc.SampleDesc.Count > 1)
@@ -444,7 +447,7 @@ HRESULT WrappedID3D12Device::CreateResource(
   if(ppvResource == NULL)
     return ret;
 
-  UINT NumSubresources = GetNumSubresources(m_pDevice, &desc);
+  UINT NumSubresources = GetNumSubresources(this, &desc);
 
   WrappedID3D12Resource *wrapped =
       new WrappedID3D12Resource(ResourceId(), realRes, pHeap, HeapOffset, this);
@@ -641,7 +644,16 @@ HRESULT WrappedID3D12Device::CreateResource(
     }
   }
 
-  *ppvResource = (ID3D12Resource *)wrapped;
+  if(riidResource == __uuidof(ID3D12Resource))
+    *ppvResource = (ID3D12Resource *)wrapped;
+  else if(riidResource == __uuidof(ID3D12Resource1))
+    *ppvResource = (ID3D12Resource1 *)wrapped;
+  else if(riidResource == __uuidof(ID3D12Resource2))
+    *ppvResource = (ID3D12Resource2 *)wrapped;
+  else if(riidResource == __uuidof(ID3D12Resource3))
+    *ppvResource = (ID3D12Resource3 *)wrapped;
+  else
+    RDCERR("Unexpected UUID for Resource creation: %s", ToStr(riidResource).c_str());
 
   return ret;
 }
@@ -782,9 +794,9 @@ bool WrappedID3D12Device::Serialise_OpenSharedHandle(SerialiserType &ser, HANDLE
 
   SERIALISE_CHECK_READ_ERRORS();
 
-  bool isRes = ResourceRIID == __uuidof(ID3D12Resource) ||
-               ResourceRIID == __uuidof(ID3D12Resource1) ||
-               ResourceRIID == __uuidof(ID3D12Resource2);
+  bool isRes =
+      ResourceRIID == __uuidof(ID3D12Resource) || ResourceRIID == __uuidof(ID3D12Resource1) ||
+      ResourceRIID == __uuidof(ID3D12Resource2) || ResourceRIID == __uuidof(ID3D12Resource3);
   bool isFence = ResourceRIID == __uuidof(ID3D12Fence) || ResourceRIID == __uuidof(ID3D12Fence1);
   bool isHeap = ResourceRIID == __uuidof(ID3D12Heap) || ResourceRIID == __uuidof(ID3D12Heap1);
   if(isFence)
@@ -839,6 +851,8 @@ bool WrappedID3D12Device::Serialise_OpenSharedHandle(SerialiserType &ser, HANDLE
         res = (ID3D12Resource1 *)(ID3D12DeviceChild *)*ppvObj;
       else if(ResourceRIID == __uuidof(ID3D12Resource2))
         res = (ID3D12Resource2 *)(ID3D12DeviceChild *)*ppvObj;
+      else if(ResourceRIID == __uuidof(ID3D12Resource3))
+        res = (ID3D12Resource3 *)(ID3D12DeviceChild *)*ppvObj;
       desc = res->GetDesc();
       res->GetHeapProperties(&heapProperties, &heapFlags);
     }
@@ -935,7 +949,7 @@ HRESULT WrappedID3D12Device::OpenSharedHandleInternal(D3D12Chunk chunkType,
 
   bool isDXGIRes = riid == __uuidof(IDXGIResource) || riid == __uuidof(IDXGIResource1);
   bool isRes = riid == __uuidof(ID3D12Resource) || riid == __uuidof(ID3D12Resource1) ||
-               riid == __uuidof(ID3D12Resource2);
+               riid == __uuidof(ID3D12Resource2) || riid == __uuidof(ID3D12Resource3);
   bool isFence = riid == __uuidof(ID3D12Fence) || riid == __uuidof(ID3D12Fence1);
   bool isHeap = riid == __uuidof(ID3D12Heap) || riid == __uuidof(ID3D12Heap1);
   bool isDeviceChild = riid == __uuidof(ID3D12DeviceChild);

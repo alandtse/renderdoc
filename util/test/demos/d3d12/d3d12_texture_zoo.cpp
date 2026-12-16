@@ -266,10 +266,10 @@ int4 main(float4 pos : SV_Position, uint samp : SV_SampleIndex) : SV_Target0
   ID3DBlobPtr vsblob;
   ID3D12RootSignaturePtr sig;
 
+  std::map<uint32_t, ID3D12PipelineStatePtr> PSOCache;
+
   ID3D12PipelineStatePtr GetPSO(const TestCase &test)
   {
-    static std::map<uint32_t, ID3D12PipelineStatePtr> PSOs;
-
     bool isStencilOut = (test.fmt.viewFmt == DXGI_FORMAT_X32_TYPELESS_G8X24_UINT ||
                          test.fmt.viewFmt == DXGI_FORMAT_X24_TYPELESS_G8_UINT);
 
@@ -278,7 +278,7 @@ int4 main(float4 pos : SV_Position, uint samp : SV_SampleIndex) : SV_Target0
     key |= test.isMSAA ? 0x80000 : 0;
     key |= isStencilOut ? 0x100000 : 0;
 
-    ID3D12PipelineStatePtr ret = PSOs[key];
+    ID3D12PipelineStatePtr ret = PSOCache[key];
     if(!ret)
     {
       std::string texType = "Texture" + std::to_string(test.dim) + "D";
@@ -308,7 +308,7 @@ int4 main(float4 pos : SV_Position, uint samp : SV_SampleIndex) : SV_Target0
         src.replace(src.find("&swizzle"), 8, "xyzw");
 
       ID3DBlobPtr psblob = Compile(src, "main", "ps_5_0");
-      ret = PSOs[key] =
+      ret = PSOCache[key] =
           MakePSO().RootSig(sig).VS(vsblob).PS(psblob).RTVs({DXGI_FORMAT_R32G32B32A32_FLOAT});
     }
 
@@ -548,7 +548,11 @@ int4 main(float4 pos : SV_Position, uint samp : SV_SampleIndex) : SV_Target0
 
     D3D12_FEATURE_DATA_FORMAT_SUPPORT supp = {};
     supp.Format = queryFormat;
-    dev->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &supp, sizeof(supp));
+    if(dev16)
+      dev16->CheckFeatureSupport1(D3D12_FEATURE_FORMAT_SUPPORT, &supp, sizeof(supp),
+                                  D3D12_SDK_VERSION);
+    else
+      dev->CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &supp, sizeof(supp));
 
     bool renderable = (supp.Support1 & D3D12_FORMAT_SUPPORT1_RENDER_TARGET) != 0;
     bool depth = (supp.Support1 & D3D12_FORMAT_SUPPORT1_DEPTH_STENCIL) != 0;
@@ -620,6 +624,9 @@ int4 main(float4 pos : SV_Position, uint samp : SV_SampleIndex) : SV_Target0
 
   int main()
   {
+    // we do this deliberately for testing
+    mutedMessages.push_back(D3D12_MESSAGE_ID_COMMAND_LIST_DRAW_INSTANCE_COUNT_ZERO);
+
     // initialise, create window, create device, etc
     if(!Init())
       return 3;
@@ -1350,6 +1357,11 @@ int4 main(float4 pos : SV_Position, uint samp : SV_SampleIndex) : SV_Target0
 
       Present();
     }
+
+    sig = NULL;
+    uploadBuf = NULL;
+    PSOCache.clear();
+    test_textures.clear();
 
     return 0;
   }

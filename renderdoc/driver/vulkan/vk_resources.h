@@ -909,6 +909,7 @@ struct ImageInfo
   VkExtent3D extent = {0, 0, 0};
   VkImageType imageType = VK_IMAGE_TYPE_2D;
   VkFormat format = VK_FORMAT_UNDEFINED;
+  VkImageUsageFlags2KHR usage = 0;
   VkImageLayout initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
   VkSharingMode sharingMode = VK_SHARING_MODE_EXCLUSIVE;
   VkImageAspectFlags aspects = 0;
@@ -920,6 +921,7 @@ struct ImageInfo
         levelCount(levelCount),
         layerCount(layerCount),
         sampleCount(sampleCount),
+        usage(0),
         initialLayout(initialLayout),
         sharingMode(sharingMode)
   {
@@ -929,6 +931,7 @@ struct ImageInfo
       : layerCount(ci.arrayLayers),
         levelCount((uint16_t)ci.mipLevels),
         sampleCount((uint16_t)ci.samples),
+        usage(ci.usage),
         extent(ci.extent),
         imageType(ci.imageType),
         format(ci.format),
@@ -949,7 +952,9 @@ struct ImageInfo
     }
     aspects = FormatImageAspects(format);
 
-    if(GetImageUsageFlags(&ci) & VK_IMAGE_USAGE_STORAGE_BIT)
+    usage = GetImageUsageFlags(&ci);
+
+    if(usage & VK_IMAGE_USAGE_STORAGE_BIT)
     {
       storage = true;
     }
@@ -965,6 +970,7 @@ struct ImageInfo
     extent.height = ci.imageExtent.height;
     extent.depth = 1;
     aspects = FormatImageAspects(format);
+    usage = ci.imageUsage;
   }
   VkImageAspectFlags Aspects() const { return aspects; }
   ImageSubresourceRange FullRange() const;
@@ -979,13 +985,6 @@ struct ImageInfo
 };
 
 DECLARE_REFLECTION_STRUCT(ImageInfo);
-
-struct PresentInfo
-{
-  VkQueue presentQueue = VK_NULL_HANDLE;
-  rdcarray<VkSemaphore> waitSemaphores;
-  uint32_t imageIndex = 0;
-};
 
 struct SwapchainInfo
 {
@@ -1018,7 +1017,9 @@ struct SwapchainInfo
   uint32_t imageMemoryIndex = ~0U;
   uint64_t imageMemorySize = 0;
 
-  PresentInfo lastPresent;
+  RenderDoc::FramePixels lastThumb;
+  // non owning handle to the last image presented
+  VkImage lastImage;
 };
 
 struct AspectSparseTable

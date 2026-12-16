@@ -36,21 +36,24 @@ struct v2f
 {
 	float4 pos : SV_POSITION;
 	float4 col : COLOR0;
-	float4 uv : TEXCOORD0;
+	float2 uv : TEXCOORD0;
 };
 
 Texture2D<float4> tex;
 
 float4 main(v2f IN) : SV_Target0
 {
-	clip(float2(1.0f, 1.0f) - IN.uv.xy);
-	return tex.Load(int3(IN.uv.xyz*64.0f));
+	clip(float2(1.0f, 1.0f) - IN.uv);
+	return tex.Load(int3(IN.uv*64.0f, 0));
 }
 
 )EOSHADER";
 
   int main()
   {
+    // this is exactly what we're testing
+    mutedMessages.push_back(D3D11_MESSAGE_ID_UPDATESUBRESOURCE_PREFERUPDATESUBRESOURCE1);
+
     // initialise, create window, create device, etc
     if(!Init())
       return 3;
